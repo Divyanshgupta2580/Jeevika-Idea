@@ -16,6 +16,7 @@ export type Env = {
   DB: Database;
   ENVIRONMENT: string;
   DEMO_MODE?: string;
+  LOCAL_WORKSPACE_DEMO?: "true";
   PATIENT_SIGNUP_ORG?: string;
   PASSWORD_RECOVERY?: { fetch(request: Request): Promise<Response> };
   PUBLIC_ORIGIN?: string;

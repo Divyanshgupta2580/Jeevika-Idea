@@ -104,7 +104,7 @@ export { TriageSession } from "./do/TriageSession";
 export { OrgAudit } from "./do/OrgAudit";
 
 export type Env = {
-  DB: D1Database;
+  DB: IntegrationContext["Bindings"]["DB"];
   KV: KVNamespace;
   R2?: R2Bucket;
   CBC_DOCUMENTS?: R2Bucket;
@@ -465,8 +465,8 @@ export function createIntegrationApp() {
       .statement(
         `INSERT INTO login_attempts (org_id,key_hash,attempts,window_end) VALUES (:org,?,1,?)
       ON CONFLICT(org_id,key_hash) DO UPDATE SET
-      attempts=CASE WHEN window_end <= ? THEN 1 ELSE attempts+1 END,
-      window_end=CASE WHEN window_end <= ? THEN excluded.window_end ELSE window_end END
+      attempts=CASE WHEN login_attempts.window_end <= ? THEN 1 ELSE login_attempts.attempts+1 END,
+      window_end=CASE WHEN login_attempts.window_end <= ? THEN excluded.window_end ELSE login_attempts.window_end END
       RETURNING attempts`,
         key,
         new Date(now.getTime() + 60000).toISOString(),
@@ -861,7 +861,7 @@ export function createIntegrationApp() {
           AND (e.reviewed_by IS NULL OR e.reviewed_by=?)
           AND e.created_at=? AND e.chief_complaint=?
           AND pat.synthetic=1 AND pat.language=?
-          AND ${soapPharmacySnapshotSql} = json(?)
+          AND json(${soapPharmacySnapshotSql}) = json(?)
         ))
       RETURNING revision,details_json`,
         (input.expectedRevision ?? 0) + 1,

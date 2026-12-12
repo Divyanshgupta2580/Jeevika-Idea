@@ -171,7 +171,7 @@ cbcRouter.use("*", async (c, next) => {
   const limit = await dbFor(c)
     .statement(
       `INSERT INTO cbc_limits(org_id,actor_id,window_start) VALUES(:org,?,?)
-    ON CONFLICT(org_id,actor_id,window_start) DO UPDATE SET operations=operations+1 RETURNING operations`,
+    ON CONFLICT(org_id,actor_id,window_start) DO UPDATE SET operations=cbc_limits.operations+1 RETURNING operations`,
       c.get("principal").userId,
       windowStart,
     )

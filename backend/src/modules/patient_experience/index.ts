@@ -320,7 +320,7 @@ kioskRouter.post("/intake", async (c) => {
     await db.batch([
       db.statement(
         `INSERT INTO clinic_token_sequences(org_id,clinic_id,service_date,last_value) VALUES(:org,?,?,1)
-        ON CONFLICT(org_id,clinic_id,service_date) DO UPDATE SET last_value=last_value+1`,
+        ON CONFLICT(org_id,clinic_id,service_date) DO UPDATE SET last_value=clinic_token_sequences.last_value+1`,
         clinicId,
         serviceDate,
       ),

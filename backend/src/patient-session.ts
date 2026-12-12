@@ -25,7 +25,7 @@ export async function issuePatientSession(
   const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
   if (env?.DB && !syntheticOnly) {
     try {
-      await tenantDb(env.DB as unknown as D1Database, { orgId }).patientAuth.createSession({
+      await tenantDb(env.DB, { orgId }).patientAuth.createSession({
         tokenHash: hash, patientId, expiresAt,
       });
       return { token, expiresAt };
@@ -52,7 +52,7 @@ export async function validatePatientSession(env: Env | undefined, token: string
   }
   if (!env?.DB) return null;
   try {
-    const row = await tenantDb(env.DB as unknown as D1Database, { orgId }).patientAuth.validateSession(hash);
+    const row = await tenantDb(env.DB, { orgId }).patientAuth.validateSession(hash);
     return row && Date.parse(row.expires_at) > Date.now()
       ? { orgId, patientId: row.patient_id, expiresAt: row.expires_at }
       : null;
@@ -68,6 +68,6 @@ export async function revokePatientSession(env: Env | undefined, token: string) 
   const hash = await tokenHash(token);
   if (allowsMemorySession(env) && memorySessions.delete(hash)) return;
   if (env?.DB) {
-    await tenantDb(env.DB as unknown as D1Database, { orgId }).patientAuth.deleteSession(hash);
+    await tenantDb(env.DB, { orgId }).patientAuth.deleteSession(hash);
   }
 }

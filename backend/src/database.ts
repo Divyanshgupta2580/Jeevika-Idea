@@ -7,6 +7,7 @@ export interface Statement {
   run(): Promise<WriteResult>;
 }
 export interface Database {
+  forOrganization?(orgId: string): Database;
   prepare(sql: string): Statement;
   batch(statements: Statement[]): Promise<WriteResult[]>;
 }
@@ -58,6 +59,7 @@ const compiledStatements = new Map<string, ReturnType<typeof compileTenantStatem
 /** Bind the tenant at the named marker and keep the underlying handle private. */
 export function tenantDb({ db, orgId }: { db: Database; orgId: string }) {
   if (!orgId.trim()) throw new Error("A tenant organization is required");
+  const scopedDb = db.forOrganization?.(orgId) ?? db;
   return {
     statement(sql: string, ...values: DbValue[]): ScopedStatement {
       let compiled = compiledStatements.get(sql);
@@ -69,7 +71,7 @@ export function tenantDb({ db, orgId }: { db: Database; orgId: string }) {
         throw new Error("Unexpected number of query parameters");
       const parameters = [...values];
       parameters.splice(compiled.tenantIndex, 0, orgId);
-      const statement = db.prepare(compiled.sql).bind(...parameters);
+      const statement = scopedDb.prepare(compiled.sql).bind(...parameters);
       const bound: ScopedStatement = {
         [scoped]: true,
         first: () => statement.first(),
@@ -80,7 +82,7 @@ export function tenantDb({ db, orgId }: { db: Database; orgId: string }) {
       return bound;
     },
     async batch(statements: ScopedStatement[]) {
-      return db.batch(statements.map((statement) => {
+      return scopedDb.batch(statements.map((statement) => {
         const binding = bindings.get(statement);
         if (binding?.db !== db || binding.orgId !== orgId)
           throw new Error("Statement is outside the tenant batch scope");

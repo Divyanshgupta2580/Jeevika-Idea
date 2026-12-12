@@ -72,9 +72,11 @@ async function eligibleBatches(db: Repo, clinicId: string, requirements: StockRe
        SELECT ${batchFields},ROW_NUMBER() OVER(PARTITION BY b.sku_id ORDER BY b.expiry,b.price_paise,b.id) AS position,
          SUM(b.qty_units-b.reserved_units) OVER(PARTITION BY b.sku_id) AS eligibleUnits
        FROM json_each(?) line
-       CROSS JOIN sku s ON s.org_id=:org AND s.id=json_extract(line.value,'$.skuId')
+       CROSS JOIN sku s
+       CROSS JOIN inventory_batches b
+       WHERE s.org_id=:org AND s.id=json_extract(line.value,'$.skuId')
          AND s.strength_mg=json_extract(line.value,'$.strengthMg') AND s.form=json_extract(line.value,'$.form')
-       CROSS JOIN inventory_batches b ON b.org_id=s.org_id AND b.sku_id=s.id AND b.clinic_id=?
+         AND b.org_id=s.org_id AND b.sku_id=s.id AND b.clinic_id=?
          AND b.expiry>=json_extract(line.value,'$.cutoff') AND b.qty_units>b.reserved_units
      )
      SELECT * FROM ranked WHERE position<=201`,

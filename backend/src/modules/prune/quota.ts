@@ -279,8 +279,8 @@ async function incrementCounter(
       `INSERT INTO login_attempts (org_id, key_hash, attempts, window_end)
        VALUES (:org, ?, ?, ?)
        ON CONFLICT(org_id, key_hash) DO UPDATE SET
-         attempts = CASE WHEN substr(window_end, 1, 24) <= ? THEN ? ELSE attempts + ? END,
-         window_end = CASE WHEN substr(window_end, 1, 24) <= ? THEN excluded.window_end ELSE window_end END
+         attempts = CASE WHEN substr(login_attempts.window_end, 1, 24) <= ? THEN ? ELSE login_attempts.attempts + ? END,
+         window_end = CASE WHEN substr(login_attempts.window_end, 1, 24) <= ? THEN excluded.window_end ELSE login_attempts.window_end END
        RETURNING attempts, window_end`,
       keyHash,
       spec.delta,
@@ -318,8 +318,8 @@ async function acquireSlotLease(
         `INSERT INTO login_attempts (org_id, key_hash, attempts, window_end)
          VALUES (:org, ?, 1, ?)
          ON CONFLICT(org_id, key_hash) DO UPDATE SET
-           attempts = CASE WHEN substr(window_end, 1, 24) <= ? OR attempts = 0 THEN 1 ELSE attempts + 1 END,
-           window_end = CASE WHEN substr(window_end, 1, 24) <= ? OR attempts = 0 THEN excluded.window_end ELSE window_end END
+           attempts = CASE WHEN substr(login_attempts.window_end, 1, 24) <= ? OR login_attempts.attempts = 0 THEN 1 ELSE login_attempts.attempts + 1 END,
+           window_end = CASE WHEN substr(login_attempts.window_end, 1, 24) <= ? OR login_attempts.attempts = 0 THEN excluded.window_end ELSE login_attempts.window_end END
          RETURNING attempts, window_end`,
         keyHash,
         leaseValue,

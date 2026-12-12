@@ -108,7 +108,7 @@ const report = `WITH cfg AS (SELECT :org AS org_id,? AS clinic_id,? AS date_from
     SELECT COUNT(*) AS selectedSaleCount,COALESCE(SUM(selected_gross),0) AS selectedGrossPaise FROM selected
   ),
   segments AS (
-    SELECT CASE WHEN q.group_by='sale_type' THEN 'PHARMACY' ELSE s.clinic_name END AS name,
+    SELECT MAX(CASE WHEN q.group_by='sale_type' THEN 'PHARMACY' ELSE s.clinic_name END) AS name,
       SUM(s.selected_gross) AS paise
     FROM selected s JOIN cfg q ON q.org_id=s.org_id WHERE q.group_by<>'payment_mode'
     GROUP BY CASE WHEN q.group_by='sale_type' THEN 'PHARMACY' ELSE s.clinic_id END

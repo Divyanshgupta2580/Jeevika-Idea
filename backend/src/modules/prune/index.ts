@@ -321,7 +321,7 @@ pruneRouter.delete("/cache", platformAccess, async (c) => {
   const db = scopedDb(c);
   const [, result] = await db.batch([
     db.statement(`INSERT INTO prune_cache_generation (org_id, generation) VALUES (:org, 1)
-      ON CONFLICT(org_id) DO UPDATE SET generation = generation + 1`),
+      ON CONFLICT(org_id) DO UPDATE SET generation = prune_cache_generation.generation + 1`),
     db.statement("DELETE FROM prune_gateway_cache WHERE org_id = :org"),
   ]);
   return c.json({ cleared: result?.meta.changes ?? 0 });

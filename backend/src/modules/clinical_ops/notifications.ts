@@ -66,7 +66,7 @@ notificationsRouter.post("/read", access, async (c) => {
   await db.statement(
     `INSERT INTO operational_notification_reads(org_id,user_id,notification_sequence)
     SELECT n.org_id,?,n.sequence FROM operational_notifications n
-    WHERE n.org_id=:org${scope.sql} AND n.sequence IN (SELECT value FROM json_each(?))
+    WHERE n.org_id=:org${scope.sql} AND n.sequence IN (SELECT CAST(value AS BIGINT) FROM json_each(?))
     ON CONFLICT(org_id,user_id,notification_sequence) DO NOTHING`,
     principal.userId, ...scope.values, JSON.stringify(sequences),
   ).run();
