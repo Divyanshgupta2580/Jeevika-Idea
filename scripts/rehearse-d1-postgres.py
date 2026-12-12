@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 
 SCHEMA = 'jeevika_d1_rehearsal'
+SCHEMAS = (SCHEMA, 'jeevika_staging_preview')
 TYPES = {'TEXT': 'text', 'INTEGER': 'bigint', 'REAL': 'double precision', 'TIMESTAMP': 'timestamp'}
 TOKENS = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|[(),]", re.S)
 
@@ -81,7 +82,8 @@ def convert_table(name, ddl, columns):
     return f'CREATE TABLE {identifier(name)} ({definitions});', foreign_keys
 
 
-def load_plan(snapshot):
+def load_plan(snapshot, schema=SCHEMA):
+    schema = identifier(schema)
     with sqlite3.connect(f'{snapshot.resolve().as_uri()}?mode=ro', uri=True) as source:
         if source.execute('PRAGMA integrity_check').fetchall() != [('ok',)] or source.execute('PRAGMA foreign_key_check').fetchone():
             raise ValueError('SQLite integrity or referential integrity failed')
@@ -91,8 +93,8 @@ def load_plan(snapshot):
             raise ValueError('Snapshot contains records outside the synthetic staging profile')
 
         tables = list(source.execute("SELECT name,sql FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name"))
-        changes = [f'CREATE SCHEMA {SCHEMA};', f'REVOKE ALL ON SCHEMA {SCHEMA} FROM PUBLIC;',
-                   f'SET LOCAL search_path TO {SCHEMA}, pg_catalog;']
+        changes = [f'CREATE SCHEMA {schema};', f'REVOKE ALL ON SCHEMA {schema} FROM PUBLIC;',
+                   f'SET LOCAL search_path TO {schema}, pg_catalog;']
         constraints, expected = [], {}
         for name, ddl in tables:
             table = identifier(name)
@@ -117,7 +119,7 @@ def load_plan(snapshot):
         changes.extend(constraints)
         sequence = source.execute("SELECT seq FROM sqlite_sequence WHERE name='d1_migrations'").fetchone()
         if sequence:
-            changes.append(f"DO $$ BEGIN PERFORM setval(pg_get_serial_sequence('{SCHEMA}.d1_migrations','id'),{int(sequence[0])}); END $$;")
+            changes.append(f"DO $$ BEGIN PERFORM setval(pg_get_serial_sequence('{schema}.d1_migrations','id'),{int(sequence[0])}); END $$;")
         counts = dict(source.execute("SELECT type,count(*) FROM sqlite_schema WHERE sql IS NOT NULL GROUP BY type"))
         return changes, expected, len(constraints), counts
 
@@ -153,8 +155,8 @@ def run_psql(sql, env):
                           env=env, text=True, capture_output=True, check=True, timeout=600).stdout.splitlines()
 
 
-def verify_sql(expected):
-    statements = [f'SET search_path TO {SCHEMA}, pg_catalog;']
+def verify_sql(expected, schema=SCHEMA):
+    statements = [f'SET search_path TO {identifier(schema)}, pg_catalog;']
     for name, (columns, _) in expected.items():
         output = ','.join(f"to_char({identifier(c)},'YYYY-MM-DD HH24:MI:SS')" if kind == 'TIMESTAMP' else identifier(c)
                           for c, kind in columns.items())
@@ -183,9 +185,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('snapshot', type=Path, help='Path to the synthetic SQLite snapshot')
     parser.add_argument('--connection-file', type=Path, help='Private file for the direct Neon URI. Without it a local PostgreSQL socket is required.')
+    parser.add_argument('--schema', choices=SCHEMAS, default=SCHEMA)
     parser.add_argument('--verify-only', action='store_true', help='Verify a previous snapshot import without writing to PostgreSQL.')
     args = parser.parse_args()
-    changes, expected, constraints, counts = load_plan(args.snapshot)
+    changes, expected, constraints, counts = load_plan(args.snapshot, args.schema)
     with tempfile.TemporaryDirectory(prefix='jeevika-pg-') as tmp:
         if args.connection_file:
             env = private_connection(args.connection_file, Path(tmp))
@@ -193,7 +196,7 @@ def main():
             env = {key: os.environ[key] for key in ('PATH', 'PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSER') if key in os.environ}
             if not env.get('PGHOST', '').startswith('/'):
                 raise ValueError('Set PGHOST to the local PostgreSQL socket directory')
-        verification = verify_sql(expected)
+        verification = verify_sql(expected, args.schema)
         # Rehearse on the actual target first. PostgreSQL rolls back the entire schema
         # on errors, and the verified import also refuses to replace an existing schema.
         try:
@@ -205,7 +208,7 @@ def main():
             # PostgreSQL diagnostics may contain a rejected row. Report only SQLSTATE.
             state = re.search(r'(?:ERROR|FATAL):\s+([A-Z0-9]{5}):', error.stderr or '')
             raise SystemExit(f'PostgreSQL rehearsal or readback failed ({state[1] if state else "details withheld"})') from None
-    print(json.dumps({'schema': SCHEMA, 'tables': len(expected), 'row_contents_verified': sum(len(rows) for _, rows in expected.values()),
+    print(json.dumps({'schema': args.schema, 'tables': len(expected), 'row_contents_verified': sum(len(rows) for _, rows in expected.values()),
                       'foreign_keys_applied': constraints, 'source_explicit_indexes': counts.get('index', 0),
                       'source_triggers_requiring_port': counts.get('trigger', 0), 'source_views_requiring_port': counts.get('view', 0)}))
 

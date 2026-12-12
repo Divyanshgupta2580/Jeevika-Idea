@@ -63,7 +63,6 @@ jobs:
             --lockfile=frontend/website/package-lock.json \
             --lockfile=apps/mobile/package-lock.json \
             --lockfile=frontend/app/pubspec.lock \
-            --lockfile=requirements.txt:services/privacy-node/requirements.lock.txt \
             --lockfile=model-api/requirements.txt > "$evidence/osv.json" || status=$?
           printf '%s\n' "$status" > "$evidence/exit-code.txt"
           archive=""

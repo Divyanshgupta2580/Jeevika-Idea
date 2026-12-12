@@ -1,4 +1,4 @@
-.PHONY: setup dev up down test lint build seed bench eval demo deploy destroy mobile e2e privacy
+.PHONY: setup dev up down test lint build seed bench eval demo deploy destroy mobile e2e
 setup:
 	npm ci
 dev: build
@@ -26,8 +26,6 @@ e2e:
 	npm run e2e
 mobile:
 	cd apps/mobile && npm ci && npm start
-privacy:
-	python3 services/privacy-node/run.py
 deploy:
 	bash infra/aws/deploy.sh
 destroy:
