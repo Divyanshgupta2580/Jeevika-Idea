@@ -27,6 +27,7 @@ CREATE POLICY tenant_scope ON clinic_manager_mfa_grants
   USING (org_id=nullif(current_setting('jeevika.org_id', true), ''))
   WITH CHECK (org_id=nullif(current_setting('jeevika.org_id', true), ''));
 REVOKE ALL ON clinic_manager_mfa_grants FROM PUBLIC;
+REVOKE ALL ON clinic_manager_mfa_grants FROM jeevika_staging_runtime;
 GRANT SELECT, INSERT, UPDATE ON clinic_manager_mfa_grants TO jeevika_staging_runtime;
 
 INSERT INTO d1_migrations(name) VALUES ('0030_clinic_manager_mfa_enrollment.sql')
