@@ -262,6 +262,8 @@ const idempotencyHeader = headerParam(
 import {
   auditVerification,
   organizationActivation,
+  organizationActivationReissue,
+  organizationActivationReplacement,
   organizationCreated,
   organizationInput,
   organizationList,
@@ -284,6 +286,16 @@ const supportedEndpoints: SpecEntry[] = [
     security: "staff",
     req: organizationInput,
     res: organizationCreated,
+    status: "201",
+  },
+  {
+    method: "post",
+    path: "/api/v1/platform/organizations/activation/reissue",
+    summary:
+      "Replace an unused initial administrator activation grant after Super Admin step-up",
+    security: "staff",
+    req: organizationActivationReissue,
+    res: organizationActivationReplacement,
     status: "201",
   },
   {

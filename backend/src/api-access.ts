@@ -216,6 +216,7 @@ const staffRoutes = new Set([
   "GET /platform/audit/verify",
   "GET /platform/organizations",
   "POST /platform/organizations",
+  "POST /platform/organizations/activation/reissue",
   "DELETE /prune/cache",
   "GET /prune/cache",
   "POST /prune/firewall/simulate-injection",

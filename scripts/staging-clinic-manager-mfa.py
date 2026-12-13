@@ -38,15 +38,19 @@ def request(path, body=None, token=None):
     return json.loads(payload)
 
 
-def approve(org):
-    email = input("Hospital Admin email: ").strip()
-    password = getpass.getpass("Hospital Admin password: ")
+def authenticate(org, role_label):
+    email = input(role_label + " email: ").strip()
+    password = getpass.getpass(role_label + " password: ")
     challenge = request(AUTH + "/login", {"orgId": org, "email": email, "password": password})
     if challenge.get("mfaRequired") is not True:
-        raise SystemExit("Hospital Admin authenticator verification is required.")
-    code = getpass.getpass("Hospital Admin authenticator code: ").strip()
+        raise SystemExit(role_label + " authenticator verification is required.")
+    code = getpass.getpass(role_label + " authenticator code: ").strip()
     verified = request(AUTH + "/mfa/verify", {"orgId": org, "challengeId": challenge["challengeId"], "code": code})
-    token = verified["token"]
+    return verified["token"]
+
+
+def approve(org):
+    token = authenticate(org, "Hospital Admin")
     try:
         clinic_code = input("Clinic code or ID from HQ: ").strip()
         manager = input("New clinic manager email: ").strip().lower()
@@ -63,10 +67,27 @@ def approve(org):
         request(AUTH + "/logout", {}, token)
 
 
+def reissue(org):
+    token = authenticate(org, "Super Admin")
+    try:
+        slug = input("Hospital organization slug: ").strip()
+        email = input("Initial Hospital Admin email: ").strip().lower()
+        replacement = request("/platform/organizations/activation/reissue", {
+            "slug": slug, "email": email,
+        }, token)
+        print("Deliver this replacement privately to the verified administrator.")
+        print("Organization", replacement["orgId"])
+        print("Expires at", replacement["expiresAt"])
+        print(replacement["grant"])
+    finally:
+        request(AUTH + "/logout", {}, token)
+
+
 def enroll(org, hospital=False):
-    email = input("Clinic manager email: ").strip().lower()
-    password = getpass.getpass("Clinic manager password: ")
-    grant = getpass.getpass("One-time grant from Hospital Admin: ").strip()
+    role_label = "Initial Hospital Admin" if hospital else "Clinic manager"
+    email = input(role_label + " email: ").strip().lower()
+    password = getpass.getpass(role_label + " password: ")
+    grant = getpass.getpass("One-time activation grant: ").strip()
     secret = base64.b32encode(secrets.token_bytes(20)).decode()
     print("In your authenticator, add a time-based entry named JEEVIKA " + email + ".")
     print("Enter this private setup key:", secret)
@@ -84,15 +105,17 @@ def enroll(org, hospital=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("approve", "enroll"))
+    parser.add_argument("action", choices=("approve", "enroll", "reissue"))
     parser.add_argument("--org", default="demo")
     parser.add_argument("--hospital", action="store_true", help="activate an initial hospital administrator")
     args = parser.parse_args()
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         parser.error("run this command in a private interactive terminal")
+    if args.hospital and args.action != "enroll":
+        parser.error("--hospital is for enrollment. Use reissue to replace a hospital grant.")
     if args.action == "approve":
-        if args.hospital:
-            parser.error("create the hospital and download its grant in the Super Admin website")
         approve(args.org)
+    elif args.action == "reissue":
+        reissue(args.org)
     else:
         enroll(args.org, args.hospital)

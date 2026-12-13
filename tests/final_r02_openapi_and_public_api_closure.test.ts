@@ -101,8 +101,8 @@ describe("FINAL-R02 OpenAPI classification and public/compatibility/fixture API 
       }
     }
 
-    expect(seen.size).toBe(316);
-    expect(intOps.size).toBe(205);
+    expect(seen.size).toBe(317);
+    expect(intOps.size).toBe(206);
     expect(Object.keys(openapi.paths).length).toBeGreaterThanOrEqual(14);
     expect(counts.unavailable).toBe(5);
     expect(counts["fixture-only"]).toBe(54);
@@ -294,6 +294,14 @@ describe("FINAL-R02 OpenAPI classification and public/compatibility/fixture API 
         .status,
     ).toBe(503);
     expect((await req("/api/v1/platform/audit/verify")).status).toBe(401);
+    expect(
+      (
+        await req("/api/v1/platform/organizations/activation/reissue", {
+          method: "POST",
+          body: { slug: "synthetic-hospital", email: "admin@demo.test" },
+        })
+      ).status,
+    ).toBe(401);
     expect((await req("/api/v1/socket")).status).toBe(426);
     expect((await req("/api/v1/ops/pos/legacy-unknown")).status).toBe(404);
   });

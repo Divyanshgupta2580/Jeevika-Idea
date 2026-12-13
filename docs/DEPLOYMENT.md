@@ -327,6 +327,14 @@ The administrator runs
 within ten minutes, then signs in through the existing site using the
 organization-specific URL printed by the helper.
 
+If that grant is lost or expires before enrollment, a Super Admin can run
+`python3 scripts/staging-clinic-manager-mfa.py reissue` in a private terminal.
+After authenticator verification, enter the hospital slug and original admin email.
+The replacement expires in ten minutes, immediately supersedes the prior grant,
+and leaves the original password in place. Share it privately with the verified
+administrator. The signed audit records the reissue. An activated administrator
+uses the existing recovery process.
+
 Super Admin audit refresh verifies the tenant's HMAC-SHA-256 chain. The
 PostgreSQL migration starts signing new activity, stock transfers and
 organization receipts. Verification reports older unsigned records separately.

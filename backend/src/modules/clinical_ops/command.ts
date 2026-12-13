@@ -440,10 +440,17 @@ commandRouter.get(
     ).all<AuditRow>();
     const registrations = p.role === "SUPER_ADMIN" && c.env.PLATFORM_STAGING_OPERATIONS
       ? (await db.statement(
-        `SELECT slug AS id,'ORGANIZATION_ONBOARDED' AS action,'INFO' AS status,
-          created_at,created_by AS performed_by,name AS details FROM platform_organizations
-         WHERE org_id=:org AND julianday(created_at) BETWEEN julianday(?) AND julianday(?)
-         ORDER BY julianday(created_at) DESC,slug LIMIT 100`, from, until,
+        `WITH tenant AS (SELECT :org AS org_id), events AS (
+           SELECT p.slug AS id,'ORGANIZATION_ONBOARDED' AS action,'INFO' AS status,
+             p.created_at,p.created_by AS performed_by,p.name AS details
+           FROM platform_organizations p JOIN tenant t ON t.org_id=p.org_id
+           UNION ALL
+           SELECT r.id,'HOSPITAL_ACTIVATION_REISSUED','INFO',r.created_at,r.created_by,r.slug
+           FROM platform_activation_reissues r JOIN tenant t ON t.org_id=r.org_id
+         )
+         SELECT id,action,status,created_at,performed_by,details FROM events
+         WHERE julianday(created_at) BETWEEN julianday(?) AND julianday(?)
+         ORDER BY julianday(created_at) DESC,id LIMIT 100`, from, until,
       ).all<AuditRow>()).results : [];
     const recent = [...logs,...registrations,...transfers.results]
       .sort((a,b)=>Date.parse(String(b.created_at))-Date.parse(String(a.created_at))).slice(0,100);

@@ -48,6 +48,12 @@ export const organizationActivation = z.strictObject({
   secret: z.string().regex(/^[A-Z2-7]{32}$/),
   code: z.string().regex(/^\d{6}$/),
 });
+export const organizationActivationReissue = z.strictObject({ slug, email });
+export const organizationActivationReplacement = z.strictObject({
+  orgId: slug,
+  grant,
+  expiresAt: z.iso.datetime(),
+});
 export const auditVerification = z.object({
   verified: z.boolean(),
   signedRecords: z.number().int().nonnegative(),

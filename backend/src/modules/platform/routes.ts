@@ -1,7 +1,7 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
-import { organizationInput, organizationActivation } from "../../../../packages/shared/platform-operations";
+import { organizationInput, organizationActivation, organizationActivationReissue } from "../../../../packages/shared/platform-operations";
 import { generateRecoveryCodes, normalizeRecoveryCode, verifyTotpCode } from "../../auth-crypto";
 import { incrementAuthLimit } from "../../auth-rate";
 import type { IntegrationContext } from "../../context";
@@ -14,6 +14,15 @@ import { sealTotpSecret } from "../../totp-storage";
 const denied = () => new HTTPException(403, { message: "Initial administrator activation could not be verified" });
 const digest = (grant: string) => tokenHash("platform-admin-activation:" + grant);
 export const platformRouter = new Hono<IntegrationContext>();
+
+function requireProvisioningStepUp(c: Context<IntegrationContext>) {
+  if (!c.env.PLATFORM_STAGING_OPERATIONS || c.env.ENFORCE_PRIVILEGED_MFA !== "true") throw new HTTPException(503);
+  const session = c.get("staffSessionAuth");
+  if (!session || !hasActiveStepUp(session) ||
+      !(session.amr.includes("totp") || (session.amr.includes("passkey") && session.amr.includes("uv"))))
+    throw new HTTPException(403, { message: "Recent authenticator or verified passkey required" });
+  return session;
+}
 
 platformRouter.post("/auth/login", (c) => c.json({ error: "Use the verified staff sign-in" }, 410));
 
@@ -28,11 +37,7 @@ platformRouter.get("/organizations", staffAccess("SUPER_ADMIN"), async (c) => {
 });
 
 platformRouter.post("/organizations", staffAccess("SUPER_ADMIN"), async (c) => {
-  if (!c.env.PLATFORM_STAGING_OPERATIONS || c.env.ENFORCE_PRIVILEGED_MFA !== "true") throw new HTTPException(503);
-  const session = c.get("staffSessionAuth");
-  if (!session || !hasActiveStepUp(session) ||
-      !(session.amr.includes("totp") || (session.amr.includes("passkey") && session.amr.includes("uv"))))
-    throw new HTTPException(403, { message: "Recent authenticator or verified passkey required" });
+  const session = requireProvisioningStepUp(c);
   const p = c.get("principal");
   const input = await staffBody(c.req.raw, organizationInput);
   const db = tenantDb({ db: c.env.DB, orgId: p.orgId });
@@ -55,6 +60,36 @@ platformRouter.post("/organizations", staffAccess("SUPER_ADMIN"), async (c) => {
     if (error instanceof Error && /23505|unique|Organization unavailable/i.test(error.message))
       throw new HTTPException(409, { message: "Organization identifier unavailable" });
     if (error instanceof Error && /42501|Provisioning denied/i.test(error.message)) throw new HTTPException(403);
+    throw error;
+  }
+});
+
+platformRouter.post("/organizations/activation/reissue", staffAccess("SUPER_ADMIN"), async (c) => {
+  const session = requireProvisioningStepUp(c);
+  const p = c.get("principal");
+  const input = await staffBody(c.req.raw, organizationActivationReissue);
+  const db = tenantDb({ db: c.env.DB, orgId: p.orgId });
+  if (!await incrementAuthLimit(db, "platform-activation-reissue", p.userId, 5, 60_000)) throw new HTTPException(429);
+  const grant = newToken();
+  try {
+    // This insert only commits if the database rotates the grant and signs the audit event.
+    const replaced = await db.statement(
+      `INSERT INTO platform_activation_reissues
+        (org_id,id,slug,created_by,session_hash,request_email,replacement_hash)
+       VALUES(:org,?,?,?,?,?,?) RETURNING expires_at AS "expiresAt"`,
+      crypto.randomUUID(), input.slug, p.userId, session.tokenHash, input.email, await digest(grant),
+    ).first<{ expiresAt: string }>();
+    if (!replaced) throw new HTTPException(503);
+    return c.json({ orgId: input.slug, grant, expiresAt: replaced.expiresAt }, 201);
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    if (error.message === "PostgreSQL operation failed (P0002)")
+      throw new HTTPException(404, { message: "Organization or initial administrator unavailable" });
+    if (error.message === "PostgreSQL operation failed (42501)") throw new HTTPException(403);
+    if (error.message === "ACTIVATION_UNAVAILABLE")
+      throw new HTTPException(409, { message: "Initial administrator is no longer eligible for first-time activation" });
+    if (error.message === "PostgreSQL operation failed (55P03)")
+      throw new HTTPException(409, { message: "Activation changed concurrently. Retry reissue." });
     throw error;
   }
 });
