@@ -389,9 +389,7 @@ staffMfaRouter.post("/mfa/verify", async (c) => {
     throw new HTTPException(401, { message: "MFA factor unavailable" });
   }
 
-  if (browserSession) writeStaffCookie(c, token, new Date(expiresAt));
-  return c.json({
-    ...(browserSession ? {} : { token }),
+  const session = {
     expiresAt,
     principal: {
       orgId: input.orgId,
@@ -399,9 +397,12 @@ staffMfaRouter.post("/mfa/verify", async (c) => {
       clinicId: user.clinic_id,
       role: effectiveStaffRole(c.env, input.orgId, user.id, user.role),
     },
-    amr,
-    stepUpUntil,
-  });
+  };
+  if (browserSession) {
+    writeStaffCookie(c, token, new Date(expiresAt));
+    return c.json(session);
+  }
+  return c.json({ ...session, token, amr, stepUpUntil });
 });
 
 staffMfaRouter.post("/mfa/disable", staffAccess(...allStaffRoles), async (c: StaffContext) => {

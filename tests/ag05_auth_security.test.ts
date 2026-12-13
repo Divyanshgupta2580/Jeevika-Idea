@@ -9,6 +9,7 @@ import { app } from "../backend/src/index";
 import {
   loginResponseSchema,
   mfaChallengeResponseSchema,
+  staffCookieResponseSchema,
 } from "../packages/shared/integration";
 
 const encoder = new TextEncoder();
@@ -345,6 +346,32 @@ describe("AG-05 authentication & credential security controls", () => {
     expect(sessions[0]?.deviceLabel).toContain("Verified YubiKey Desk");
     expect(sessions[0]?.amr).toEqual(["pwd", "totp"]);
     expect(sessions[0]?.stepUpActive).toBe(true);
+
+    const browserHeaders = { "X-Jeevika-Session": "cookie" };
+    const browserChallenge = await req("/auth/login", {
+      body: { orgId: "demo", email: "admin@demo.test", password: demoPassword },
+      headers: browserHeaders,
+    });
+    expect(browserChallenge.headers.get("set-cookie")).toBeNull();
+    const browserLogin = await req("/auth/mfa/verify", {
+      body: {
+        orgId: "demo",
+        challengeId: mfaChallengeResponseSchema.parse(
+          await browserChallenge.json(),
+        ).challengeId,
+        code: enrolled.recoveryCodes.at(-1),
+      },
+      headers: browserHeaders,
+    });
+    expect(browserLogin.status).toBe(200);
+    expect(
+      staffCookieResponseSchema.parse(await browserLogin.json()).principal,
+    ).toEqual(mfaSession.principal);
+    const mfaCookie = browserLogin.headers.get("set-cookie") ?? "";
+    expect(mfaCookie).toMatch(/HttpOnly/i);
+    expect(
+      (await req("/auth/me", { cookie: mfaCookie.split(";")[0] })).status,
+    ).toBe(200);
 
     // Step-up cannot be spoofed with password alone when MFA is enrolled.
     expect(
