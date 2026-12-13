@@ -6,22 +6,12 @@ import base64
 import getpass
 import json
 import secrets
+import subprocess
 import sys
-import urllib.error
-import urllib.parse
-import urllib.request
 
 ORIGIN = "https://jeevika-synthetic-staging.jeevika-health.workers.dev"
 AUTH = "/auth"
 MFA = AUTH + "/mfa/clinic-manager"
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-OPENER = urllib.request.build_opener(NoRedirect())
 
 
 def request(path, body=None, token=None):
@@ -30,18 +20,22 @@ def request(path, body=None, token=None):
         headers["Content-Type"] = "application/json"
     if token:
         headers["Authorization"] = "Bearer " + token
-    req = urllib.request.Request(
-        ORIGIN + "/api/v1" + path,
-        data=json.dumps(body).encode() if body is not None else None,
-        headers=headers,
-    )
+    # Send the authorization and body through stdin, away from process arguments.
+    config = [f'header = {json.dumps(f"{key}: {value}")}' for key, value in headers.items()]
+    if body is not None:
+        config.append("data-binary = " + json.dumps(json.dumps(body, ensure_ascii=False), ensure_ascii=False))
     try:
-        with OPENER.open(req, timeout=35) as response:
-            return json.load(response)
-    except urllib.error.HTTPError as error:
-        raise SystemExit(f"Staging rejected {path} with HTTP {error.code}.") from None
-    except urllib.error.URLError:
+        response = subprocess.run(
+            ["curl", "--disable", "--config", "-", "--proto", "=https", "--silent",
+             "--max-time", "35", "--write-out", "\n%{http_code}", ORIGIN + "/api/v1" + path],
+            input="\n".join(config) + "\n", text=True, capture_output=True, timeout=40, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
         raise SystemExit("Could not reach the synthetic staging API.") from None
+    payload, _, status = response.stdout.rpartition("\n")
+    if status not in ("200", "201"):
+        raise SystemExit(f"Staging rejected {path} with HTTP {status}.")
+    return json.loads(payload)
 
 
 def approve(org):
