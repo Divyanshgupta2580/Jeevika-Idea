@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { tenantDb } from "../backend/src/database";
+import { PostgresDatabase } from "../backend/src/postgres-database";
 import { postgresSql } from "../backend/src/postgres-sql";
 
 describe("PostgreSQL staging SQL", () => {
@@ -47,5 +49,45 @@ describe("PostgreSQL staging SQL", () => {
     expect(() => postgresSql("SELECT date('now','start of month')")).toThrow(
       "Unsupported PostgreSQL date modifier",
     );
+  });
+});
+
+describe("PostgreSQL tenant batches", () => {
+  it("combines independently created repositories for the same tenant", async () => {
+    const database = new PostgresDatabase(async () => {
+      throw new Error("Transaction reached");
+    }, "jeevika_staging_preview");
+    const reports = tenantDb({ db: database, orgId: "demo" });
+    const audit = tenantDb({ db: database, orgId: "demo" });
+    await expect(
+      reports.batch([
+        audit.statement("SELECT id FROM activity WHERE org_id=:org"),
+      ]),
+    ).rejects.toThrow("Transaction reached");
+  });
+
+  it("rejects statements with a different tenant, schema, or connection", async () => {
+    const connect = async () => {
+      throw new Error("A rejected batch must never connect");
+    };
+    const database = new PostgresDatabase(connect, "jeevika_staging_preview");
+    const scope = database.forOrganization("demo");
+    const invalidScopes = [
+      database.forOrganization("other-org"),
+      new PostgresDatabase(connect, "jeevika_d1_rehearsal").forOrganization(
+        "demo",
+      ),
+      new PostgresDatabase(
+        async () => connect(),
+        "jeevika_staging_preview",
+      ).forOrganization("demo"),
+    ];
+    for (const other of invalidScopes) {
+      await expect(
+        scope.batch([
+          other.prepare("SELECT id FROM activity WHERE org_id=?").bind("demo"),
+        ]),
+      ).rejects.toThrow("PostgreSQL statement is outside this tenant scope");
+    }
   });
 });

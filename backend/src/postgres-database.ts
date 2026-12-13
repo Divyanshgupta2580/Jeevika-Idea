@@ -76,7 +76,10 @@ export class PostgresDatabase implements Database {
     const orgId = this.#orgId;
     if (orgId === undefined) throw new Error("A PostgreSQL tenant scope is required");
     const prepared = statements.map(statement => {
-      if (!(statement instanceof PostgresStatement) || statement.owner !== this ||
+      // Repositories can construct statements independently through tenantDb.
+      // Their batches must still use the same database connection, schema and tenant.
+      if (!(statement instanceof PostgresStatement) || statement.owner.#useClient !== this.#useClient ||
+          statement.owner.#schema !== this.#schema || statement.owner.#orgId !== orgId ||
           statement.values.length !== statement.query.parameters) {
         throw new Error("PostgreSQL statement is outside this tenant scope");
       }
