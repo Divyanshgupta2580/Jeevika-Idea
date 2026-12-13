@@ -5,6 +5,10 @@ export LC_ALL=en_US.UTF-8
 
 snapshot=${1:?Provide the verified synthetic SQLite snapshot path}
 worker_bundle=${2:-}
+database=jeevika_pg_smoke
+if [[ "$snapshot" == --platform-mfa ]]; then
+  database=neondb
+fi
 cluster=$(mktemp -d /tmp/jeevika-staging-pg.XXXXXX)
 cleanup() {
   if [[ -f "$cluster/data/postmaster.pid" ]]; then
@@ -29,8 +33,31 @@ fi
 pg_ctl -D "$cluster/data" -l "$cluster/postgres.log" -o "$listen -p $port -k $cluster" -w start >/dev/null
 export PGHOST="$cluster" PGPORT="$port" PGUSER="$(id -un)"
 unset PGSERVICE PGSERVICEFILE PGHOSTADDR PGOPTIONS
-createdb -w --maintenance-db=postgres jeevika_pg_smoke
-export PGDATABASE=jeevika_pg_smoke
+createdb -w --maintenance-db=postgres "$database"
+export PGDATABASE="$database"
+
+if [[ "$snapshot" == --platform-mfa ]]; then
+  snapshot="$cluster/snapshot.sqlite"
+  node --disable-warning=ExperimentalWarning --import tsx scripts/postgres-platform-mfa.ts --snapshot "$snapshot"
+  python3 scripts/rehearse-d1-postgres.py "$snapshot"
+  JEEVIKA_PLATFORM_OPERATION_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+  export JEEVIKA_PLATFORM_OPERATION_KEY
+  psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
+SET search_path TO jeevika_d1_rehearsal, pg_catalog, pg_temp;
+\i infra/postgres-staging/clinical-rules.sql
+\i infra/postgres-staging/tenant-isolation.sql
+CREATE ROLE jeevika_staging_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+\set schema jeevika_d1_rehearsal
+\i infra/postgres-staging/0030_clinic_manager_mfa_enrollment.sql
+\i infra/postgres-staging/0031_platform_operations.sql
+\i infra/postgres-staging/0032_hospital_activation_reissue.sql
+\i infra/postgres-staging/0033_platform_operation_authorization.sql
+\i infra/postgres-staging/runtime-privileges.sql
+SQL
+  node --import tsx scripts/postgres-platform-mfa.ts
+  exit
+fi
+
 python3 scripts/rehearse-d1-postgres.py "$snapshot"
 psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
 SET search_path TO jeevika_d1_rehearsal, pg_catalog, pg_temp;

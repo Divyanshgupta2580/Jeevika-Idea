@@ -29,6 +29,7 @@ export type Env = {
   AUTH_TOTP_ENCRYPTION_KEY?: string;
   AUTH_TOTP_ENCRYPTION_KEY_PREVIOUS?: string;
   PLATFORM_SUPER_ADMINS?: string;
+  PLATFORM_OPERATION_KEY?: string;
   PLATFORM_STAGING_OPERATIONS?: true;
   ORGANIZATION_OWNERS?: string;
   PRUNE_CLINICAL_FIXTURE?: { fetch(request: Request): Promise<Response> };

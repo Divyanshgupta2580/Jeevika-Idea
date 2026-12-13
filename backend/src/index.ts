@@ -119,6 +119,7 @@ export type Env = {
   ENVIRONMENT: string;
   DEMO_MODE?: string;
   PLATFORM_SUPER_ADMINS?: string;
+  PLATFORM_OPERATION_KEY?: string;
   ORGANIZATION_OWNERS?: string;
   PATIENT_SIGNUP_ORG?: string;
   PASSWORD_RECOVERY?: { fetch(request: Request): Promise<Response> };

@@ -335,6 +335,28 @@ and leaves the original password in place. Share it privately with the verified
 administrator. The signed audit records the reissue. An activated administrator
 uses the existing recovery process.
 
+Migration 0033 requires a separate 32-byte random platform operation key in
+lowercase hex. Supply it privately to the migration owner process as
+`JEEVIKA_PLATFORM_OPERATION_KEY` and configure the same value as the encrypted
+`PLATFORM_OPERATION_KEY` binding on the corresponding synthetic Worker version
+before promoting that version. Use a distinct key for a separately managed
+environment. Coordinate the migration and Worker change during a staging
+maintenance window. Provisioning and reissue fail closed if their signing
+configuration differs. Avoid applying this migration to a database still serving
+an older Worker without a planned maintenance window.
+
+The Worker resolves Super Admin authority from the deployment grant and verifies
+recent MFA before signing the exact operation, including the current session digest,
+target, timestamp and intended write. PostgreSQL verifies the signature with an
+owner-protected key and rechecks the live session and target. The database runtime
+has no signing-key access. The signature and intermediate fields are cleared before
+the audit event is signed. This boundary relies on the Worker and migration owner
+keeping their keys private.
+
+Run `bash scripts/verify-postgres-staging.sh --platform-mfa` with PostgreSQL 16
+or newer on `PATH`. The script generates an empty synthetic SQLite fixture and
+uses a disposable PostgreSQL cluster on a local Unix socket.
+
 Super Admin audit refresh verifies the tenant's HMAC-SHA-256 chain. The
 PostgreSQL migration starts signing new activity, stock transfers and
 organization receipts. Verification reports older unsigned records separately.

@@ -14,6 +14,9 @@ BEGIN
 END
 $guard$;
 SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || '_schema_port',6148119));
+SELECT EXISTS (SELECT 1 FROM d1_migrations WHERE name='0032_hospital_activation_reissue.sql') AS platform_reissue_installed \gset
+\if :platform_reissue_installed
+\else
 
 CREATE TABLE IF NOT EXISTS platform_activation_reissues (
  org_id text NOT NULL, id text NOT NULL, slug text NOT NULL, created_by text NOT NULL,
@@ -125,4 +128,5 @@ GRANT UPDATE(consumed_at) ON platform_admin_activations TO jeevika_staging_runti
 REVOKE ALL ON FUNCTION platform_rotate_activation(),platform_verify_audit(text) FROM PUBLIC,jeevika_staging_runtime;
 GRANT EXECUTE ON FUNCTION platform_verify_audit(text) TO jeevika_staging_runtime;
 INSERT INTO d1_migrations(name) VALUES('0032_hospital_activation_reissue.sql') ON CONFLICT(name) DO NOTHING;
+\endif
 COMMIT;

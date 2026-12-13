@@ -14,6 +14,9 @@ BEGIN
 END
 $guard$;
 SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || '_schema_port',6148119));
+SELECT EXISTS (SELECT 1 FROM d1_migrations WHERE name='0031_platform_operations.sql') AS platform_baseline_installed \gset
+\if :platform_baseline_installed
+\else
 
 CREATE TABLE IF NOT EXISTS platform_organizations (
  org_id text NOT NULL, slug text NOT NULL, name text NOT NULL, admin_email text NOT NULL,
@@ -160,4 +163,5 @@ GRANT SELECT,UPDATE ON platform_admin_activations TO jeevika_staging_runtime;
 REVOKE ALL ON FUNCTION platform_provision_org(),platform_sign_audit(),platform_verify_audit(text) FROM PUBLIC,jeevika_staging_runtime;
 GRANT EXECUTE ON FUNCTION platform_verify_audit(text) TO jeevika_staging_runtime;
 INSERT INTO d1_migrations(name) VALUES('0031_platform_operations.sql') ON CONFLICT(name) DO NOTHING;
+\endif
 COMMIT;
