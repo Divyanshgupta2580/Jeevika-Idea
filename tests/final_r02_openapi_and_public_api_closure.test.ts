@@ -101,10 +101,10 @@ describe("FINAL-R02 OpenAPI classification and public/compatibility/fixture API 
       }
     }
 
-    expect(seen.size).toBe(313);
-    expect(intOps.size).toBe(201);
+    expect(seen.size).toBe(316);
+    expect(intOps.size).toBe(205);
     expect(Object.keys(openapi.paths).length).toBeGreaterThanOrEqual(14);
-    expect(counts.unavailable).toBe(6);
+    expect(counts.unavailable).toBe(5);
     expect(counts["fixture-only"]).toBe(54);
     expect(counts["compatibility-adapter"]).toBe(26);
     expect(counts["internal-platform"]).toBe(14);

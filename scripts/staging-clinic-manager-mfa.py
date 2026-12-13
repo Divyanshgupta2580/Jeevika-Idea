@@ -63,7 +63,7 @@ def approve(org):
         request(AUTH + "/logout", {}, token)
 
 
-def enroll(org):
+def enroll(org, hospital=False):
     email = input("Clinic manager email: ").strip().lower()
     password = getpass.getpass("Clinic manager password: ")
     grant = getpass.getpass("One-time grant from Hospital Admin: ").strip()
@@ -71,21 +71,28 @@ def enroll(org):
     print("In your authenticator, add a time-based entry named JEEVIKA " + email + ".")
     print("Enter this private setup key:", secret)
     code = getpass.getpass("Current code from your authenticator: ").strip()
-    reply = request(MFA + "/enroll", {
+    path = "/platform/organizations/activate" if hospital else MFA + "/enroll"
+    reply = request(path, {
         "orgId": org, "email": email, "password": password, "grant": grant, "secret": secret, "code": code,
     })
     if reply.get("verified") is not True:
         raise SystemExit("Staging did not confirm activation.")
     print("Save these recovery codes in your private password manager.")
     print("\n".join(reply["recoveryCodes"]))
-    print("Open " + ORIGIN + "/erp.html#/login and use a fresh authenticator code to sign in.")
+    print("Open " + ORIGIN + "/erp.html#/login?org=" + org + " and use a fresh authenticator code to sign in.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("approve", "enroll"))
     parser.add_argument("--org", default="demo")
+    parser.add_argument("--hospital", action="store_true", help="activate an initial hospital administrator")
     args = parser.parse_args()
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         parser.error("run this command in a private interactive terminal")
-    (approve if args.action == "approve" else enroll)(args.org)
+    if args.action == "approve":
+        if args.hospital:
+            parser.error("create the hospital and download its grant in the Super Admin website")
+        approve(args.org)
+    else:
+        enroll(args.org, args.hospital)

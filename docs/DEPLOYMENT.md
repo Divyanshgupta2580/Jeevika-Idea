@@ -317,6 +317,21 @@ The manager then signs in through the existing website with their password and
 a fresh authenticator code. The code used during activation has already been
 consumed. Approval requires a recent authenticator or verified passkey.
 
+On synthetic PostgreSQL staging, **Add New Hospital** provisions a fresh
+organization and its initial Hospital Admin in one transaction. Use a
+`demo.test` address and a temporary password of at least 12 characters.
+The form downloads a single-use activation grant. Give the grant privately to
+the verified administrator and deliver the temporary password separately.
+The administrator runs
+`python3 scripts/staging-clinic-manager-mfa.py enroll --hospital --org <slug>`
+within ten minutes, then signs in through the existing site using the
+organization-specific URL printed by the helper.
+
+Super Admin audit refresh verifies the tenant's HMAC-SHA-256 chain. The
+PostgreSQL migration starts signing new activity, stock transfers and
+organization receipts. Verification reports older unsigned records separately.
+On-screen audit and CSV export share the last-24-hours window and 100-record cap.
+
 ### Translation coverage
 
 | Surface | Current fixed-copy coverage | Open work |

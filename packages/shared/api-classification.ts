@@ -46,12 +46,6 @@ const exactOverrides: Record<string, Omit<ClassifiedOperation, "operation">> = {
     reason:
       "Explicitly unavailable (503 UNAVAILABLE); directs callers to authenticated clinician documentation workspace.",
   },
-  "GET /api/v1/platform/audit/verify": {
-    classification: "unavailable",
-    documentedIn: "excluded-private-or-compat",
-    reason:
-      "Explicitly unavailable (501); platform cryptographic verification endpoint not activated.",
-  },
   "GET /api/v1/home/nurse/queue": {
     classification: "unavailable",
     documentedIn: "excluded-private-or-compat",

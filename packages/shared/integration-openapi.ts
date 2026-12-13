@@ -259,8 +259,51 @@ const idempotencyHeader = headerParam(
   "uuid",
 );
 
+import {
+  auditVerification,
+  organizationActivation,
+  organizationCreated,
+  organizationInput,
+  organizationList,
+} from "./platform-operations";
+
 const supportedEndpoints: SpecEntry[] = [
   // Readiness & Discovery (Public)
+  {
+    method: "get",
+    path: "/api/v1/platform/organizations",
+    summary: "List organizations onboarded by this platform tenant",
+    security: "staff",
+    res: organizationList,
+  },
+  {
+    method: "post",
+    path: "/api/v1/platform/organizations",
+    summary:
+      "Provision an isolated synthetic organization after Super Admin step-up",
+    security: "staff",
+    req: organizationInput,
+    res: organizationCreated,
+    status: "201",
+  },
+  {
+    method: "post",
+    path: "/api/v1/platform/organizations/activate",
+    summary: "Activate the new hospital administrator's first authenticator",
+    security: "public",
+    req: organizationActivation,
+    res: z.object({
+      verified: z.literal(true),
+      recoveryCodes: z.array(z.string()),
+    }),
+  },
+  {
+    method: "get",
+    path: "/api/v1/platform/audit/verify",
+    summary: "Verify the tenant's signed platform audit records",
+    security: "staff",
+    res: auditVerification,
+  },
   {
     method: "get",
     path: "/healthz",
@@ -1616,7 +1659,7 @@ const supportedEndpoints: SpecEntry[] = [
   {
     method: "get",
     path: "/api/v1/clinical/command/audit",
-    summary: "Scoped audit event log (requires ADMIN/OWNER role)",
+    summary: "Tenant-scoped operational audit for the latest 24 hours",
     security: "staff",
     res: itemListJson,
   },

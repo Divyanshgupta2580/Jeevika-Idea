@@ -14,6 +14,7 @@ import { clinicalOriginAllowed } from "./staff-session";
 type Access = "public" | "fixture" | "unavailable" | "demo" | "staff" | "patient" | "record";
 
 const publicRoutes = new Set([
+  "POST /platform/organizations/activate",
   "GET /capabilities",
   "GET /auth/clinical",
   "GET /cbc/capabilities",
@@ -213,6 +214,8 @@ const staffRoutes = new Set([
   "GET /maritime/status",
   "GET /maritime/telemetry",
   "GET /platform/audit/verify",
+  "GET /platform/organizations",
+  "POST /platform/organizations",
   "DELETE /prune/cache",
   "GET /prune/cache",
   "POST /prune/firewall/simulate-injection",

@@ -402,12 +402,16 @@ commandRouter.put(`${roster}/staff/:id/shift`, rosterAccess, async (c) => {
   return c.json(result);
 });
 
+type AuditRow = { id: string; action: string; status: string; created_at: string; performed_by?: string; details?: string };
 commandRouter.get(
   "/audit",
   staffAccess("SUPER_ADMIN", "HOSPITAL_ADMIN"),
   async (c) => {
     const p = c.get("principal");
     const db = tenantDb({ db: c.env.DB, orgId: p.orgId });
+    const through = new Date();
+    const from = new Date(through.getTime() - 86_400_000).toISOString();
+    const until = through.toISOString();
     const lock = await db
       .statement(
         "SELECT lock_date AS date FROM accounting_settings WHERE org_id=:org",
@@ -418,8 +422,9 @@ commandRouter.get(
         ? (
             await db
               .statement(`SELECT id,action,'INFO' AS status,created_at FROM activity
-        WHERE org_id=:org ORDER BY created_at DESC,id LIMIT 100`)
-              .all()
+        WHERE org_id=:org AND julianday(created_at) BETWEEN julianday(?) AND julianday(?)
+        ORDER BY julianday(created_at) DESC,id LIMIT 100`, from, until)
+              .all<AuditRow>()
           ).results
         : [];
     const transfers = await db.statement(
@@ -430,13 +435,23 @@ commandRouter.get(
        JOIN clinics source ON source.org_id=t.org_id AND source.id=t.source_clinic_id
        JOIN clinics destination ON destination.org_id=t.org_id AND destination.id=t.destination_clinic_id
        JOIN sku s ON s.org_id=t.org_id AND s.id=t.sku_id
-       WHERE t.org_id=:org ORDER BY t.created_at DESC,t.id LIMIT 100`,
-    ).all<{ id: string; action: string; status: string; created_at: string; performed_by: string; details: string }>();
+       WHERE t.org_id=:org AND julianday(t.created_at) BETWEEN julianday(?) AND julianday(?)
+       ORDER BY julianday(t.created_at) DESC,t.id LIMIT 100`, from, until,
+    ).all<AuditRow>();
+    const registrations = p.role === "SUPER_ADMIN" && c.env.PLATFORM_STAGING_OPERATIONS
+      ? (await db.statement(
+        `SELECT slug AS id,'ORGANIZATION_ONBOARDED' AS action,'INFO' AS status,
+          created_at,created_by AS performed_by,name AS details FROM platform_organizations
+         WHERE org_id=:org AND julianday(created_at) BETWEEN julianday(?) AND julianday(?)
+         ORDER BY julianday(created_at) DESC,slug LIMIT 100`, from, until,
+      ).all<AuditRow>()).results : [];
+    const recent = [...logs,...registrations,...transfers.results]
+      .sort((a,b)=>Date.parse(String(b.created_at))-Date.parse(String(a.created_at))).slice(0,100);
     return c.json({
-      logs,
-      transfers: transfers.results,
+      logs: recent.filter(event=>event.action!=="INTER_CLINIC_STOCK_TRANSFER"),
+      transfers: recent.filter(event=>event.action==="INTER_CLINIC_STOCK_TRANSFER"),
       lockedThrough: lock?.date ?? null,
-      verificationAvailable: false,
+      verificationAvailable: Boolean(c.env.PLATFORM_STAGING_OPERATIONS),
     });
   },
 );

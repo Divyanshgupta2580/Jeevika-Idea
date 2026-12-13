@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { dataService as db } from '@/lib/dataService'
+import { staffApi } from '@/lib/staffApi'
 import { Card, CardHeader, CardTitle, CardContent, CardDescription, Button, Skeleton } from '@/components/ui/basic'
 import {
     ArrowLeft, Building2, User, Mail, Phone,
@@ -26,40 +26,11 @@ export function HospitalDetails({ hospitalId, onBack }: HospitalDetailsProps) {
     const fetchDetails = async () => {
         setLoading(true)
         try {
-            // 1. Fetch Hospital Metadata & Stats from View using abstracted db.get (or db.list with filter)
-            const hospData = await db.list('hospital_stats_view', {
-                filters: [{ column: 'id', operator: 'eq', value: hospitalId }],
-                limit: 1
-            })
-
-            if (!hospData || hospData.length === 0) throw new Error("Hospital not found");
-            const hospitalRecord = hospData[0];
+            const { organizations } = await staffApi<{ organizations: Array<{ id: string; name: string; adminName: string; created_at: string }> }>('/platform/organizations')
+            const hospitalRecord = organizations.find(record => record.id === hospitalId)
+            if (!hospitalRecord) throw new Error("Hospital not found")
             setHospital(hospitalRecord)
-
-            // 2. Fetch Owner Info
-            let finalOwner = null;
-
-            // Try fetching by owner_id if present
-            if (hospitalRecord.owner_id) {
-                finalOwner = await db.get('profiles', hospitalRecord.owner_id);
-            }
-
-            // Fallback: Find any Hospital Admin linked to this hospital if no direct owner_id
-            if (!finalOwner) {
-                const admins = await db.list('profiles', {
-                    filters: [
-                        { column: 'hospital_id', operator: 'eq', value: hospitalId },
-                        { column: 'role', operator: 'eq', value: 'HOSPITAL_ADMIN' }
-                    ],
-                    limit: 1
-                });
-
-                if (admins && admins.length > 0) {
-                    finalOwner = admins[0];
-                }
-            }
-
-            setOwner(finalOwner);
+            setOwner({ full_name: hospitalRecord.adminName })
 
         } catch (error: any) {
             console.error("Error fetching hospital details:", error)

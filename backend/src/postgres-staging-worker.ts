@@ -40,7 +40,7 @@ function stagingBindings(env: StagingEnv, request?: Request): Env {
       await client.end({ timeout: 2 });
     }
   }, preview ? "jeevika_staging_preview" : "jeevika_d1_rehearsal");
-  return { ...env, PUBLIC_ORIGIN: origin, DB: database };
+  return { ...env, PUBLIC_ORIGIN: origin, DB: database, PLATFORM_STAGING_OPERATIONS: true };
 }
 
 export default {

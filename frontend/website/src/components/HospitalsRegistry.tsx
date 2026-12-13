@@ -1,6 +1,6 @@
 import { SymbolIcon } from "@/components/ui/SymbolIcon";
 import { useEffect, useState, useMemo } from 'react'
-import { dataService as db } from '@/lib/dataService'
+import { staffApi } from '@/lib/staffApi'
 import { useToast } from '@/components/ui/use-toast'
 import { Skeleton } from '@/components/ui/basic'
 import { GlobalSearch } from './GlobalSearch'
@@ -26,9 +26,7 @@ export function HospitalsRegistry({ onView }: HospitalsRegistryProps) {
     const fetchHospitals = async () => {
         try {
             setLoading(true)
-            const data = await db.list('hospital_stats_view', {
-                sort: { column: 'created_at', ascending: false }
-            })
+            const { organizations: data } = await staffApi<{ organizations: unknown[] }>('/platform/organizations')
             setHospitals(data || [])
         } catch (error) {
             console.error("Error fetching hospitals:", error)
@@ -38,21 +36,10 @@ export function HospitalsRegistry({ onView }: HospitalsRegistryProps) {
         }
     }
 
-    const toggleHospitalStatus = async (id: string, currentStatus: boolean) => {
-        try {
-            await db.update('hospitals', id, { is_active: !currentStatus })
-
-            setHospitals(prev => prev.map(h => h.id === id ? { ...h, is_active: !currentStatus } : h))
-
-            toast({
-                title: !currentStatus ? "Hospital Activated" : "Hospital Suspended",
-                description: `Access has been ${!currentStatus ? 'restored' : 'revoked'}.`,
-                className: !currentStatus ? "bg-green-50 text-green-900" : "bg-red-50 text-red-900"
-            })
-        } catch (error: any) {
-            toast({ title: "Update Failed", description: error.message, variant: "destructive" })
-        }
-    }
+    const toggleHospitalStatus = () => toast({
+        title: "Organization status changes are unavailable",
+        variant: "destructive",
+    })
 
     const handleViewUsage = (hospital: any) => {
         toast({
@@ -286,7 +273,7 @@ export function HospitalsRegistry({ onView }: HospitalsRegistryProps) {
                                                     </button>
 
                                                     <button
-                                                        onClick={() => toggleHospitalStatus(h.id, h.is_active !== false)}
+                                                        onClick={() => toggleHospitalStatus()}
                                                         title={h.is_active !== false ? 'Suspend Hospital' : 'Activate Hospital'}
                                                         className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-all focus:outline-none"
                                                     >

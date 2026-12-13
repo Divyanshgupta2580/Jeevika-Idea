@@ -104,6 +104,7 @@ export { TriageSession } from "./do/TriageSession";
 export { OrgAudit } from "./do/OrgAudit";
 
 export type Env = {
+  PLATFORM_STAGING_OPERATIONS?: true;
   DB: IntegrationContext["Bindings"]["DB"];
   KV: KVNamespace;
   R2?: R2Bucket;
