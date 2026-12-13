@@ -14,6 +14,7 @@ import {
   verifyTotpCode,
 } from "../auth-crypto";
 import { incrementAuthLimit } from "../auth-rate";
+import { clinicManagerMfaRouter } from "./clinic-manager-mfa";
 import type { IntegrationContext } from "../context";
 import { tenantDb } from "../database";
 import { equalHash, newToken, passwordHash, tokenHash } from "../security";
@@ -87,6 +88,7 @@ async function consumeRecoveryCode(
 }
 
 export const staffMfaRouter = new Hono<IntegrationContext>();
+staffMfaRouter.route("/mfa/clinic-manager", clinicManagerMfaRouter);
 
 staffMfaRouter.get("/mfa/status", staffAccess(...allStaffRoles), async (c) => {
   const principal = c.get("principal");

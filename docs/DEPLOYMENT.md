@@ -306,6 +306,17 @@ TOTP enrollments require supervised re-enrollment. Preserve the encryption key
 with restricted recovery access because restoring the database alone cannot
 recover encrypted TOTP factors.
 
+For a newly provisioned clinic manager on synthetic staging, use a private terminal.
+After confirming the manager's identity, the Hospital Admin runs
+`python3 scripts/staging-clinic-manager-mfa.py approve` and transfers the
+10-minute, single-use grant privately to that manager. Use the clinic code from
+HQ. The manager runs `python3 scripts/staging-clinic-manager-mfa.py enroll`,
+adds the locally generated key to their authenticator, and stores the recovery
+codes privately. Use `--org` if the synthetic organization is outside `demo`.
+The manager then signs in through the existing website with their password and
+a fresh authenticator code. The code used during activation has already been
+consumed. Approval requires a recent authenticator or verified passkey.
+
 ### Translation coverage
 
 | Surface | Current fixed-copy coverage | Open work |

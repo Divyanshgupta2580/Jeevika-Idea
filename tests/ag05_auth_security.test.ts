@@ -2,10 +2,15 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LocalDatabase } from "../backend/local/database";
 import { migrateLocal } from "../backend/local/migrate";
 import { demoPassword, seedDemo } from "../backend/local/seed";
-import { generateTotpForStep, toBase64Url } from "../backend/src/auth-crypto";
+import {
+  generateTotpForStep,
+  generateTotpSecret,
+  toBase64Url,
+} from "../backend/src/auth-crypto";
 import type { Env } from "../backend/src/context";
 import { dataProtocol, dataSocketPath } from "../backend/src/data-socket";
 import { app } from "../backend/src/index";
+import { sealTotpSecret } from "../backend/src/totp-storage";
 import {
   loginResponseSchema,
   mfaChallengeResponseSchema,
@@ -222,6 +227,147 @@ async function req(
 }
 
 describe("AG-05 authentication & credential security controls", () => {
+  it("requires supervised, single-use MFA activation before a new clinic manager can sign in", async () => {
+    const envOverrides = {
+      PLATFORM_SUPER_ADMINS: "",
+      ENFORCE_PRIVILEGED_MFA: "true",
+    };
+    const post = (path: string, body: object, token?: string) =>
+      req(path, { body, token, envOverrides });
+    const hqSeed = generateTotpSecret();
+    const hqCipher = await sealTotpSecret(env, "demo", "admin", hqSeed);
+    const now = new Date().toISOString();
+    db.raw
+      .prepare(
+        `INSERT INTO staff_mfa_factors(org_id,user_id,method,secret_b32,verified,created_at,verified_at)
+       VALUES('demo','admin','totp',?,1,?,?)`,
+      )
+      .run(hqCipher, now, now);
+    const login = {
+      orgId: "demo",
+      email: "admin@demo.test",
+      password: demoPassword,
+    };
+    const hqChallenge = mfaChallengeResponseSchema.parse(
+      await (await post("/auth/login", login)).json(),
+    );
+    const step = Math.floor(Date.now() / 30_000);
+    const hq = loginResponseSchema.parse(
+      await (
+        await post("/auth/mfa/verify", {
+          orgId: "demo",
+          challengeId: hqChallenge.challengeId,
+          code: await generateTotpForStep(hqSeed, step),
+        })
+      ).json(),
+    );
+    const email = "first-manager@demo.test";
+    const managerLogin = {
+      orgId: "demo",
+      email,
+      password: crypto.randomUUID(),
+    };
+    const branch = await req("/clinical/command/hq/branches", {
+      body: {
+        name: "Synthetic onboarding clinic",
+        address: "Synthetic address",
+        manager: {
+          email,
+          name: "Synthetic manager",
+          password: managerLogin.password,
+        },
+      },
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+      token: hq.token,
+      envOverrides,
+    });
+    expect(branch.status).toBe(201);
+    const { id: clinicId } = await branch.json<{ id: string }>();
+    const grantPath = "/auth/mfa/clinic-manager/grants";
+    const enrollPath = "/auth/mfa/clinic-manager/enroll";
+    const target = { clinicId, email };
+    expect((await post(grantPath, target)).status).toBe(401);
+    const cashier = loginResponseSchema.parse(
+      await (
+        await post("/auth/login", {
+          ...login,
+          email: "cashier@demo.test",
+        })
+      ).json(),
+    );
+    expect((await post(grantPath, target, cashier.token)).status).toBe(403);
+    expect((await post("/auth/login", managerLogin)).status).toBe(403);
+    db.raw
+      .prepare(
+        "UPDATE sessions SET step_up_until=? WHERE org_id='demo' AND user_id='admin'",
+      )
+      .run(new Date(Date.now() - 1000).toISOString());
+    expect((await post(grantPath, target, hq.token)).status).toBe(403);
+    db.raw
+      .prepare(
+        "UPDATE sessions SET step_up_until=? WHERE org_id='demo' AND user_id='admin'",
+      )
+      .run(new Date(Date.now() + 60_000).toISOString());
+    expect(
+      (
+        await post(
+          grantPath,
+          { ...target, email: "cashier@demo.test" },
+          hq.token,
+        )
+      ).status,
+    ).toBe(404);
+    const approval = await post(grantPath, target, hq.token);
+    expect(approval.status).toBe(201);
+    const { grant } = await approval.json<{ grant: string }>();
+    const secret = generateTotpSecret();
+    const proof = {
+      ...managerLogin,
+      grant,
+      secret,
+      code: await generateTotpForStep(secret, step),
+    };
+    const rotated = await post(grantPath, target, hq.token);
+    const next = await rotated.json<{ grant: string }>();
+    expect((await post(enrollPath, proof)).status).toBe(403);
+    const current = { ...proof, grant: next.grant };
+    expect(
+      (await post(enrollPath, { ...current, orgId: "other-org" })).status,
+    ).toBe(403);
+    expect(
+      (await post(enrollPath, { ...current, password: crypto.randomUUID() }))
+        .status,
+    ).toBe(403);
+    const enrolled = await post(enrollPath, current);
+    expect(enrolled.status).toBe(200);
+    expect(enrolled.headers.get("set-cookie")).toBeNull();
+    const result = await enrolled.json<{
+      verified: boolean;
+      recoveryCodes: string[];
+    }>();
+    expect(result.verified).toBe(true);
+    expect(result.recoveryCodes).toHaveLength(8);
+    expect((await post(enrollPath, current)).status).toBe(403);
+    expect((await post(grantPath, target, hq.token)).status).toBe(404);
+
+    const pending = await post("/auth/login", managerLogin);
+    expect(pending.headers.get("set-cookie")).toBeNull();
+    const challenged = mfaChallengeResponseSchema.parse(await pending.json());
+    const verify = (code: string) =>
+      req("/auth/mfa/verify", {
+        body: { orgId: "demo", challengeId: challenged.challengeId, code },
+        headers: { "X-Jeevika-Session": "cookie" },
+        envOverrides,
+      });
+    expect((await verify(current.code)).status).toBe(401);
+    const signedIn = await verify(await generateTotpForStep(secret, step + 1));
+    expect(signedIn.status).toBe(200);
+    expect(
+      staffCookieResponseSchema.parse(await signedIn.json()).principal,
+    ).toMatchObject({ orgId: "demo", clinicId, role: "CLINIC_ADMIN" });
+    expect(signedIn.headers.get("set-cookie")).toMatch(/HttpOnly/i);
+  });
+
   it("enforces privileged TOTP MFA, blocks MFA bypass via password/recovery, prevents TOTP/challenge replay, and expires step-up", async () => {
     const loginRes = await req("/auth/login", {
       body: { orgId: "demo", email: "admin@demo.test", password: demoPassword },

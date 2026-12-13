@@ -101,8 +101,8 @@ describe("FINAL-R02 OpenAPI classification and public/compatibility/fixture API 
       }
     }
 
-    expect(seen.size).toBe(311);
-    expect(intOps.size).toBe(199);
+    expect(seen.size).toBe(313);
+    expect(intOps.size).toBe(201);
     expect(Object.keys(openapi.paths).length).toBeGreaterThanOrEqual(14);
     expect(counts.unavailable).toBe(6);
     expect(counts["fixture-only"]).toBe(54);
@@ -127,7 +127,7 @@ describe("FINAL-R02 OpenAPI classification and public/compatibility/fixture API 
     expect(health.headers.get("Cache-Control")).toContain("no-store");
     expect(await health.json()).toMatchObject({
       status: "ok",
-      schemaTarget: "0029_query_performance_indexes.sql",
+      schemaTarget: "0030_clinic_manager_mfa_enrollment.sql",
     });
 
     const docs = await req("/docs", { db });

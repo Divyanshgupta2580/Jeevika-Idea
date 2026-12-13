@@ -9,6 +9,12 @@ import {
   cbcPredictSchema,
   cbcReportSchema,
 } from "./cbc_contracts";
+import {
+  clinicManagerEnrollmentInput,
+  clinicManagerEnrollmentOutput,
+  clinicManagerGrantInput,
+  clinicManagerGrantOutput,
+} from "./clinic-manager-mfa";
 import { stockTransferBatchSchema } from "./hq-command";
 import {
   capabilitySchema,
@@ -396,6 +402,25 @@ const supportedEndpoints: SpecEntry[] = [
     security: "public",
     req: mfaVerifyInput,
     res: loginResponseSchema,
+  },
+  {
+    method: "post",
+    path: "/api/v1/auth/mfa/clinic-manager/grants",
+    summary:
+      "Approve first MFA enrollment for the clinic's manager after strong step-up",
+    security: "staff",
+    req: clinicManagerGrantInput,
+    res: clinicManagerGrantOutput,
+    status: "201",
+  },
+  {
+    method: "post",
+    path: "/api/v1/auth/mfa/clinic-manager/enroll",
+    summary:
+      "Activate the new manager's authenticator with an approved single-use grant",
+    security: "public",
+    req: clinicManagerEnrollmentInput,
+    res: clinicManagerEnrollmentOutput,
   },
   {
     method: "post",
