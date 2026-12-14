@@ -30,10 +30,21 @@ jobs:
         run: npm test
       - name: Verify platform MFA on disposable PostgreSQL
         run: |
-          pg_bin=/usr/lib/postgresql/16/bin
-          if [ ! -x "$pg_bin/initdb" ]; then
+          find_pg_bin() {
+            for initdb in /usr/lib/postgresql/*/bin/initdb; do
+              version_dir="${initdb%/bin/initdb}"
+              major="${version_dir##*/}"
+              if [[ -x "$initdb" && "$major" =~ ^[0-9]+$ ]] && (( major >= 16 )); then
+                printf '%s\n' "${initdb%/initdb}"
+                return
+              fi
+            done
+            return 1
+          }
+          if ! pg_bin="$(find_pg_bin)"; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends postgresql-16
+            sudo apt-get install -y --no-install-recommends postgresql
+            pg_bin="$(find_pg_bin)"
           fi
           PATH="$pg_bin:$PATH" bash scripts/verify-postgres-staging.sh --platform-mfa
       - name: Bundle the production Worker without deploying
