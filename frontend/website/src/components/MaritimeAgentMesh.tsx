@@ -7,6 +7,7 @@ import { staffApi, useStaffData } from "@/lib/staffApi";
 
 type Status = {
   status: "UNAVAILABLE";
+  demoPreview?: true;
   agents: Array<{
     id: string;
     name: string;
@@ -41,6 +42,7 @@ export function MaritimeAgentMesh({ canManage }: { canManage: boolean }) {
     "/maritime/telemetry",
     revision,
   );
+  const hasSimulations = status?.demoPreview && status.agents.some((agent) => agent.simulation !== null);
   const [pending, setPending] = useState(false);
   const request = useRef(false);
   const simulationKeys = useRef(new Map<string, string>());
@@ -134,7 +136,9 @@ export function MaritimeAgentMesh({ canManage }: { canManage: boolean }) {
               </svg>
             </span>
             <div>
-              <p className="text-sm font-bold text-[#6E490B]">Live agent status unavailable</p>
+              <p className="text-sm font-bold text-[#6E490B]">
+                {hasSimulations ? "Local simulations only" : "Live agent status unavailable"}
+              </p>
               <p className="text-xs sm:text-sm text-[#7B5D27] mt-0.5">
                 Remote Maritime workflows are pending approval. Activity below comes from local synthetic checks.
               </p>
@@ -195,7 +199,7 @@ export function MaritimeAgentMesh({ canManage }: { canManage: boolean }) {
 
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center rounded-full bg-[#FDF3DC] border border-[#EEDBB0] px-2.5 py-0.5 text-[11px] font-semibold text-[#855A10]">
-                  Live status unavailable
+                  {status.demoPreview && agent.simulation ? "Simulation recorded" : "Live status unavailable"}
                 </span>
                 <span className="inline-flex items-center rounded-full bg-[#DFF4ED] border border-[#C3E5D6] px-2.5 py-0.5 text-[11px] font-semibold text-[#065F46]">
                   Synthetic (JEEVIKA)

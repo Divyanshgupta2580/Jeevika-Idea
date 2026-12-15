@@ -56,7 +56,8 @@ export const maritimeRouter = new Hono<IntegrationContext>();
 maritimeRouter.use("*", phase4Access("platform"));
 
 maritimeRouter.get("/status", async (c) => {
-  const db = tenantDb({ db: c.env.DB, orgId: c.get("principal").orgId });
+  const { orgId } = c.get("principal");
+  const db = tenantDb({ db: c.env.DB, orgId });
   const { results } = await db
     .statement(
       `SELECT agent_id, COUNT(*) AS runs, SUM(findings) AS findings, MAX(occurred_at) AS last_run
@@ -72,6 +73,7 @@ maritimeRouter.get("/status", async (c) => {
     provider: "Maritime Cloud",
     status: "UNAVAILABLE",
     remoteWorkflow: "UNAPPROVED",
+    ...(orgId === "demo" && c.env.ENVIRONMENT === "test" && c.env.LOCAL_WORKSPACE_DEMO === "true" ? { demoPreview: true } : {}),
     agents: agents.map((agent) => ({
       ...agent,
       status: "UNAVAILABLE",

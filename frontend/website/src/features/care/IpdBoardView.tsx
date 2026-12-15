@@ -155,7 +155,7 @@ export function IpdBoardView({
             </span>
             <div className="min-w-0">
               <div className="text-base xl:text-lg font-bold leading-tight text-[#5E2B27]">
-                Unavailable
+                {metrics.awaitingAdmission.value ?? "Unavailable"}
               </div>
               <div className="mt-1 text-xs xl:text-sm font-medium text-[#6C322E]">
                 Awaiting Admission

@@ -116,11 +116,24 @@ function makeCareRouter(kind: CareKind) {
             )
             .all(),
     ]);
+    const demoAdmissions = kind === "bed" && c.env.ENVIRONMENT === "test" &&
+      c.env.LOCAL_WORKSPACE_DEMO === "true" && p.orgId === "demo"
+      ? await db.statement(
+        `SELECT COUNT(*) AS eligible, COUNT(CASE WHEN e.status='reviewed' THEN 1 END) AS reviewed
+         FROM encounters e
+         JOIN consents c ON c.org_id=e.org_id AND c.encounter_id=e.id AND c.purpose='care' AND c.revoked_at IS NULL
+         WHERE e.org_id=:org AND e.clinic_id=?
+           AND NOT EXISTS(SELECT 1 FROM care_admissions a WHERE a.org_id=e.org_id AND a.clinic_id=e.clinic_id
+             AND a.encounter_id=e.id AND a.discharged_at IS NULL)`,
+        p.clinicId,
+      ).first<{ eligible: number; reviewed: number }>()
+      : null;
     return c.json({
       locations: locations.results,
       admissions: admissions.results,
       encounters: encounters.results,
       doctors: doctors.results,
+      ...(demoAdmissions ? { demoAdmissions } : {}),
     });
   });
 

@@ -19,12 +19,16 @@ import { app } from "../src/index";
 import { LocalDatabase } from "./database";
 import { migrateLocal } from "./migrate";
 import { seedDemo } from "./seed";
+import { seedWorkspaceDemo } from "./workspace-demo";
 
 const mode = process.env.INTEGRATION_ENVIRONMENT ??
   (process.env.NODE_ENV === "production" ? "production" : "development");
 if (mode !== "production" && mode !== "development" && mode !== "test")
   throw new Error("Invalid INTEGRATION_ENVIRONMENT");
-const publicOrigin = process.env.INTEGRATION_PUBLIC_ORIGIN || undefined;
+const workspaceDemo = process.env.INTEGRATION_WORKSPACE_DEMO === "1";
+if (workspaceDemo && mode !== "test")
+  throw new Error("The workspace demo requires INTEGRATION_ENVIRONMENT=test");
+const publicOrigin = workspaceDemo ? undefined : process.env.INTEGRATION_PUBLIC_ORIGIN || undefined;
 if (mode === "production" && !publicOrigin)
   throw new Error("INTEGRATION_PUBLIC_ORIGIN is required in production");
 if (publicOrigin) {
@@ -34,7 +38,7 @@ if (publicOrigin) {
 }
 mkdirSync(".local", { recursive: true });
 const db = new LocalDatabase(
-  resolve(process.env.INTEGRATION_DB ?? ".local/integration.sqlite"),
+  workspaceDemo ? ":memory:" : resolve(process.env.INTEGRATION_DB ?? ".local/integration.sqlite"),
 );
 migrateLocal(db);
 if (mode !== "production") await seedDemo(db);
@@ -59,10 +63,11 @@ const providerEnv = mode === "test" ? {} : process.env;
 const env = {
   DB: db,
   ENVIRONMENT: mode,
+  LOCAL_WORKSPACE_DEMO: workspaceDemo ? "true" as const : undefined,
   PUBLIC_ORIGIN: publicOrigin,
-  PLATFORM_SUPER_ADMINS: process.env.PLATFORM_SUPER_ADMINS,
-  ORGANIZATION_OWNERS: process.env.ORGANIZATION_OWNERS,
-  PATIENT_SIGNUP_ORG: process.env.PATIENT_SIGNUP_ORG,
+  PLATFORM_SUPER_ADMINS: workspaceDemo ? undefined : process.env.PLATFORM_SUPER_ADMINS,
+  ORGANIZATION_OWNERS: workspaceDemo ? undefined : process.env.ORGANIZATION_OWNERS,
+  PATIENT_SIGNUP_ORG: workspaceDemo ? undefined : process.env.PATIENT_SIGNUP_ORG,
   BILLING_TEST_ORG: providerEnv.BILLING_TEST_ORG,
   RAZORPAY_TEST_KEY_ID: providerEnv.RAZORPAY_TEST_KEY_ID,
   RAZORPAY_TEST_KEY_SECRET: providerEnv.RAZORPAY_TEST_KEY_SECRET,
@@ -81,6 +86,7 @@ const env = {
   MARITIME_PARTICIPANT_CODE: providerEnv.MARITIME_PARTICIPANT_CODE ?? "JEEVIKA_ENTERPRISE",
   ASSETS: { fetch: (req: Request) => Promise.resolve(assets.fetch(req)) },
 };
+if (workspaceDemo) await seedWorkspaceDemo(env);
 let stopping = false;
 const pendingUpgrades = new Set<Duplex>();
 const activeWork = new Set<Promise<unknown>>();
@@ -99,7 +105,7 @@ const server = serve(
   },
   ({ port }) => {
     console.log(
-      `DHAAGA standalone: http://127.0.0.1:${port} (${mode}; persistent SQLite)`,
+      `DHAAGA standalone: http://127.0.0.1:${port} (${workspaceDemo ? "synthetic workspace demo; in-memory SQLite" : `${mode}; persistent SQLite`})`,
     );
   },
 );

@@ -30,6 +30,7 @@ export interface CareBoardData {
   admissions: CareAdmissionItem[];
   encounters: CareEncounterItem[];
   doctors: Array<{ id: string }>;
+  demoAdmissions?: { eligible: number; reviewed: number };
 }
 
 export interface CareDistressItem {
@@ -57,13 +58,13 @@ export interface IpdMetrics {
     hint: string;
   };
   awaitingAdmission: {
-    available: false;
-    value: null;
+    available: boolean;
+    value: number | null;
     hint: string;
   };
   admissionRequests: {
-    available: false;
-    value: null;
+    available: boolean;
+    value: number | null;
     eligibleEncounters: number | null;
     activeAdmissions: number | null;
     hint: string;
@@ -114,6 +115,7 @@ export function computeIpdMetrics(
   }
 
   const configured = board.locations.length > 0;
+  const demo = board.demoAdmissions;
   const availableBeds = board.locations.filter((l) => !l.occupied && l.state === "available").length;
   const occupiedLocations = board.locations.filter((l) => l.occupied === 1);
   const occupiedWardCount = new Set(occupiedLocations.map((l) => l.room.trim())).size;
@@ -129,7 +131,7 @@ export function computeIpdMetrics(
           totalBeds: board.locations.length,
           hint: cleaningBeds > 0
             ? `${board.locations.length} configured · ${cleaningBeds} cleaning`
-            : `of ${board.locations.length} configured bed(s)`,
+            : `of ${board.locations.length} ${demo ? "demo" : "configured"} bed(s)`,
         }
       : {
           status: "not_configured",
@@ -142,7 +144,7 @@ export function computeIpdMetrics(
           status: "ready",
           value: occupiedWardCount,
           occupiedBeds: occupiedBedCount,
-          hint: `${occupiedBedCount} occupied bed(s)`,
+          hint: `${occupiedBedCount} occupied ${demo ? "demo " : ""}bed(s)`,
         }
       : {
           status: "not_configured",
@@ -150,17 +152,15 @@ export function computeIpdMetrics(
           occupiedBeds: 0,
           hint: "No clinic wards configured",
         },
-    awaitingAdmission: {
-      available: false,
-      value: null,
-      hint: "Separate admission-request queue not exposed by API",
-    },
+    awaitingAdmission: demo
+      ? { available: true, value: demo.reviewed, hint: "Demo · reviewed and unadmitted" }
+      : { available: false, value: null, hint: "Separate admission-request queue not exposed by API" },
     admissionRequests: {
-      available: false,
-      value: null,
-      eligibleEncounters: isAdminRole ? null : board.encounters.length,
+      available: Boolean(demo),
+      value: demo?.eligible ?? null,
+      eligibleEncounters: demo?.eligible ?? (isAdminRole ? null : board.encounters.length),
       activeAdmissions: isAdminRole ? null : board.admissions.length,
-      hint: isAdminRole
+      hint: demo ? "Demo · eligible clinic encounters" : isAdminRole
         ? "Encounter list restricted to clinical roles"
         : `${board.encounters.length} clinic encounter(s) in admission selector`,
     },
