@@ -237,6 +237,11 @@ const staffRoutes = new Set([
   "GET /prune/status",
   "GET /prune/telemetry",
   "GET /prune/waf",
+  "GET /covex/status",
+  "GET /covex/telemetry",
+  "POST /covex/chat",
+  "GET /covex/guidelines",
+  "POST /covex/consult",
 ]);
 const patientRoutes = new Set([
   "GET /auth/patient/me",

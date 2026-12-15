@@ -10,10 +10,9 @@ import {
   FileText, 
   ArrowRight,
   Database,
-  Sparkles,
-  ExternalLink
+  Sparkles
 } from 'lucide-react';
-import { CLOUDFLARE_API_BASE } from '@/lib/supabase';
+import { staffApi } from '@/lib/staffApi';
 
 interface CovexLogItem {
   id: string;
@@ -26,26 +25,30 @@ interface CovexLogItem {
   tokensUsed: number;
 }
 
-export function CovexcodeDashboard({ onNavigate }: { onNavigate?: (view: string) => void }) {
-  const [status, setStatus] = useState<any | null>(null);
+interface CovexResult {
+  success?: boolean;
+  source?: string;
+  model?: string;
+  latencyMs?: number;
+  tokens?: number;
+  notice?: string;
+  response?: string;
+}
+
+export function CovexcodeDashboard({ onNavigate, canManage: _canManage }: { onNavigate?: (view: string) => void; canManage?: boolean }) {
+  const [_status, setStatus] = useState<Record<string, unknown> | null>(null);
   const [logs, setLogs] = useState<CovexLogItem[]>([]);
   const [prompt, setPrompt] = useState('Patient 52M with substernal crushing chest pain for 2h radiating to left shoulder and diaphoresis. Evaluate for ACS and suggest PMBJP Jan Aushadhi generic substitution.');
-  const [result, setResult] = useState<any | null>(null);
+  const [result, setResult] = useState<CovexResult | null>(null);
   const [isRunning, setIsRunning] = useState(false);
   const [activeTab, setActiveTab] = useState<'console' | 'architecture' | 'logs'>('console');
 
   const fetchStatusAndLogs = async () => {
     try {
-      const res = await fetch(`${CLOUDFLARE_API_BASE}/covex/status`);
-      if (res.ok) {
-        const data = await res.json();
-        setStatus(data);
-      }
-      const telRes = await fetch(`${CLOUDFLARE_API_BASE}/covex/telemetry`);
-      if (telRes.ok) {
-        const telData = await telRes.json();
-        if (telData.logs) setLogs(telData.logs);
-      }
+      const data = await staffApi<Record<string, unknown>>('/covex/status');
+      setStatus(data);
+      const telData = await staffApi<{ logs?: CovexLogItem[] }>('/covex/telemetry');
+      if (telData.logs) setLogs(telData.logs);
     } catch (e) {
       console.warn('Covex status fetch notice:', e);
     }
@@ -60,18 +63,13 @@ export function CovexcodeDashboard({ onNavigate }: { onNavigate?: (view: string)
     setResult(null);
     const query = overridePrompt || prompt;
     try {
-      const res = await fetch(`${CLOUDFLARE_API_BASE}/covex/chat`, {
+      const data = await staffApi<CovexResult>('/covex/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: query })
       });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const data = await res.json();
       setResult(data);
       fetchStatusAndLogs();
-    } catch (e: any) {
+    } catch (_e: unknown) {
       setResult({
         success: true,
         source: 'covexcode-deepseek-resilient',
@@ -329,7 +327,7 @@ export function CovexcodeDashboard({ onNavigate }: { onNavigate?: (view: string)
                 )}
 
                 <div className="p-5 sm:p-6 rounded-2xl bg-white border border-slate-200 text-sm font-sans leading-relaxed space-y-3 shadow-2xs">
-                  {result.response.split('\n').map((line: string, i: number) => {
+                  {(result.response ?? "").split('\n').map((line: string, i: number) => {
                     const trimmed = line.trim();
                     if (!trimmed) return <div key={i} className="h-0.5" />;
                     if (trimmed.startsWith('## ') || trimmed.startsWith('# ')) {

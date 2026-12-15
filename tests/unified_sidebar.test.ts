@@ -97,9 +97,10 @@ describe("Application-wide unified staff sidebar standardization", () => {
       "Procurement",
       "Swarm Mesh",
       "Prune Gateway",
+      "Covexcode AI",
     ]);
     expect(staffNavItems("HOSPITAL_ADMIN").map((i) => i.label)).toHaveLength(
-      10,
+      11,
     );
 
     expect(landingRoute("STAT_NURSE")).toBe("/app/casualty/triage");

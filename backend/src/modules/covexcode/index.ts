@@ -1,4 +1,6 @@
 import { Hono } from "hono";
+import type { IntegrationContext } from "../../context";
+import { staffAccess } from "../../staff-access";
 import { ICMR_OPD_GUIDELINES, OPD_CONSULT_BENCHMARKS } from "./opdGuidelines";
 
 export type CovexFeature = "copilot" | "intake" | "rx_audit" | "emergency" | "diagnostics" | "hq_analytics";
@@ -87,7 +89,8 @@ export function getCovexConfig(envOrContext?: any, feature: CovexFeature = "copi
   return { endpoint, apiKey, model, feature, apiKeyMasked: maskKey(apiKey) };
 }
 
-export const covexRouter = new Hono();
+export const covexRouter = new Hono<IntegrationContext>();
+covexRouter.use("*", staffAccess("SUPER_ADMIN", "HOSPITAL_ADMIN", "DOCTOR"));
 
 // GET /api/v1/covex/status
 covexRouter.get("/status", async (c) => {

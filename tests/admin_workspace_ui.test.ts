@@ -116,6 +116,7 @@ describe("Admin & Headquarters UI redesign and isolation contracts", () => {
       "Roster",
       "Swarm — Read-only",
       "Prune — Read-only",
+      "Covexcode AI",
     ]);
   });
 });

@@ -244,6 +244,7 @@ export function classifyWorkerOperation(
   }
   if (
     path.startsWith("/api/v1/maritime/") ||
+    path.startsWith("/api/v1/covex/") ||
     (path.startsWith("/api/v1/prune/") &&
       !path.startsWith("/api/v1/prune/clinical/"))
   ) {
