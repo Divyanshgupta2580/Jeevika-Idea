@@ -118,7 +118,7 @@ const sign = (
   draft: PrescriptionDraft,
   check: { approval: string; checkedAt: string },
 ) => post(`${pharmacy}/prescriptions`, doctor, { draft, ...check });
-async function approval(draft: PrescriptionDraft) {
+async function approvalFor(draft: PrescriptionDraft) {
   const response = await quote(draft);
   expect(response.status).toBe(200);
   const { checkedAt, approval } = (await response.json()) as {
@@ -153,6 +153,68 @@ it("binds the exact reviewed draft and clinic to a signed handoff and dispenses 
     expect((await quote(draft)).status).toBe(400);
   }
   draft.lines[0]!.approvedSubstituteSkuId = "synthetic-equivalent";
+  expect((await quote(draft)).status).toBe(422);
+  const evidenceRequest = {
+    originalSkuId: "synthetic-original",
+    substituteSkuId: "synthetic-equivalent",
+    sourceReference: "SYNTHETIC: reviewed catalogue record",
+    route: "oral",
+    release: "immediate-release",
+    excipients: ["synthetic excipient"],
+    independentlyVerified: true,
+  };
+  expect(
+    (
+      await post(
+        `${pharmacy}/catalog/substitution-evidence`,
+        cashier,
+        evidenceRequest,
+      )
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await post(`${pharmacy}/catalog/substitution-evidence`, doctor, {
+        ...evidenceRequest,
+        substituteSkuId: "synthetic-wrong-strength",
+      })
+    ).status,
+  ).toBe(409);
+  const legacyEvidence = crypto.randomUUID();
+  const legacyDate = new Date().toISOString();
+  fixture.db.raw
+    .prepare(
+      `INSERT INTO verified_medicine_substitutions
+      (org_id,id,original_sku_id,substitute_sku_id,source_reference,reviewed_by,reviewed_at,route,release_characteristics,excipients_json)
+      VALUES ('demo',?,'synthetic-original','synthetic-equivalent','SYNTHETIC: legacy evidence','doctor',?,'oral','immediate-release','[]')`,
+    )
+    .run(legacyEvidence, legacyDate);
+  expect((await quote(draft)).status).toBe(422);
+  fixture.db.raw
+    .prepare(
+      "UPDATE verified_medicine_substitutions SET revoked_at=? WHERE org_id='demo' AND id=?",
+    )
+    .run(legacyDate, legacyEvidence);
+  const recorded = await post(
+    `${pharmacy}/catalog/substitution-evidence`,
+    doctor,
+    evidenceRequest,
+  );
+  expect(recorded.status).toBe(201);
+  const { id: evidenceId } = (await recorded.json()) as { id: string };
+  const allergyQuote = await quote({
+    ...draft,
+    allergies: ["Synthetic excipient"],
+  });
+  expect(await allergyQuote.json()).toMatchObject({
+    approval: null,
+    lines: [
+      {
+        blocked: true,
+        reason: "Recorded allergy matches a reviewed excipient",
+      },
+    ],
+  });
   const response = await quote(draft);
   expect(response.status).toBe(200);
   const { checkedAt, approval } = (await response.clone().json()) as {
@@ -167,6 +229,7 @@ it("binds the exact reviewed draft and clinic to a signed handoff and dispenses 
         eligibleUnits: 13,
         quotedTotalPaise: 1050,
         originalTotalPaise: 1400,
+        substitutionEvidenceId: evidenceId,
       },
     ],
   });
@@ -180,10 +243,71 @@ it("binds the exact reviewed draft and clinic to a signed handoff and dispenses 
     (await sign(changedSubstitution, { checkedAt, approval })).status,
   ).toBe(409);
 
+  const recoveryVisit = await encounter();
+  expect((await review(recoveryVisit.id)).status).toBe(200);
+  const staleDraft = { ...draft, encounterId: recoveryVisit.id };
+  const staleQuote = await approvalFor(staleDraft);
+  const revoke = (token: string) =>
+    post(
+      `${pharmacy}/catalog/substitution-evidence/${evidenceId}/revoke`,
+      token,
+      {},
+    );
+
   const signed = await sign(draft, { checkedAt, approval });
+  expect((await sign(draft, { checkedAt, approval })).status).toBe(409);
+  const explain = () =>
+    fixture.request("/prune/clinical/explain-medicine", {
+      token: doctor,
+      method: "POST",
+      body: {
+        encounterId: id,
+        skuId: "synthetic-equivalent",
+        targetLanguage: "hi-IN",
+      },
+      bindings: {
+        PRUNE_CLINICAL_FIXTURE: {
+          async fetch(request: Request) {
+            const payload = (await request.json()) as {
+              model: string;
+              max_tokens: number;
+              reasoning_effort: string;
+            };
+            expect(payload.model).toBe("gemini/gemini-3.5-flash-lite");
+            expect(payload.max_tokens).toBe(256);
+            expect(payload.reasoning_effort).toBe("minimal");
+            return Response.json({
+              model: "gemini/gemini-3.5-flash-lite",
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      translation:
+                        "स्वीकृत विकल्प [[VALUE_1]]। मूल [[VALUE_2]]। मूल मूल्य [[VALUE_3]] पैसे। स्वीकृत मूल्य [[VALUE_4]] पैसे।",
+                    }),
+                  },
+                  finish_reason: "stop",
+                },
+              ],
+            });
+          },
+        },
+      },
+    });
+  const explanation = await explain();
+  expect(explanation.status).toBe(200);
+  expect(await explanation.json()).toMatchObject({
+    original: expect.stringContaining("1400 paise. Signed course: 1050 paise."),
+    translation: expect.stringContaining("1400 पैसे। स्वीकृत मूल्य 1050 पैसे।"),
+    reviewStatus: "pending",
+  });
+  expect((await revoke(east)).status).toBe(404);
+  expect((await revoke(doctor)).status).toBe(200);
+  expect((await explain()).status).toBe(404);
+  expect((await sign(staleDraft, staleQuote)).status).toBe(422);
+  expect((await revoke(doctor)).status).toBe(404);
   expect(signed.status).toBe(201);
   const { id: prescriptionId } = (await signed.json()) as { id: string };
-  expect((await sign(draft, { checkedAt, approval })).status).toBe(409);
   expect(
     await (
       await read(`${pharmacy}/prescriptions/encounter/${id}`, doctor)
@@ -274,7 +398,7 @@ it("requires documented unavailable stock, revalidates checkout and never waives
   });
   draft.unavailableReason =
     "Synthetic clinical indication recorded despite unavailable stock.";
-  const checked = await approval(draft);
+  const checked = await approvalFor(draft);
   fixture.db.raw
     .prepare(
       "UPDATE patients SET allergies_json=? WHERE org_id='demo' AND id=?",
@@ -296,7 +420,7 @@ it("requires documented unavailable stock, revalidates checkout and never waives
       "UPDATE patients SET allergies_json='[]' WHERE org_id='demo' AND id=?",
     )
     .run(patientId);
-  const signed = await sign(draft, await approval(draft));
+  const signed = await sign(draft, await approvalFor(draft));
   expect(signed.status).toBe(201);
   const { id: prescriptionId } = (await signed.json()) as { id: string };
   const payload = {
@@ -474,7 +598,7 @@ it("keeps immutable clinical revisions, rejects stale approval, and prevents two
   expect((await review(first.id, { details })).status).toBe(200);
   expect((await review(second.id)).status).toBe(200);
   const firstOrder = order(first.id, "synthetic-shared");
-  const stale = await approval(firstOrder);
+  const stale = await approvalFor(firstOrder);
   expect(
     (
       await review(first.id, {
@@ -502,7 +626,7 @@ it("keeps immutable clinical revisions, rejects stale approval, and prevents two
   ).toThrow(/CLINICAL_REVIEW_IMMUTABLE/);
   const ids = [];
   for (const draft of [firstOrder, order(second.id, "synthetic-shared")]) {
-    const signed = await sign(draft, await approval(draft));
+    const signed = await sign(draft, await approvalFor(draft));
     expect(signed.status).toBe(201);
     ids.push(((await signed.json()) as { id: string }).id);
   }
@@ -524,4 +648,315 @@ it("keeps immutable clinical revisions, rejects stale approval, and prevents two
       )
       .get(),
   ).toEqual({ qty_units: 0, reserved_units: 0 });
+});
+
+it("verifies release-form/combination safety, deterministic generic candidates, PRUNE search assist, and rejection explanations", async () => {
+  await sku("metformin-sr-500", {
+    brand: "Glycomet SR",
+    salt: "Metformin",
+    strengthMg: 500,
+    form: "tablet",
+  });
+  await sku("metformin-ir-500", {
+    brand: "Metformin Plain",
+    salt: "Metformin",
+    strengthMg: 500,
+    form: "tablet",
+  });
+  await sku("metformin-sr-alt", {
+    brand: "JanMetformin SR",
+    salt: "Metformin",
+    strengthMg: 500,
+    form: "tablet",
+  });
+  await sku("metformin-sr-unverified", {
+    brand: "GenericMet SR",
+    salt: "Metformin",
+    strengthMg: 500,
+    form: "tablet",
+  });
+  await sku("metformin-glimep", {
+    brand: "Glycomet Duo",
+    salt: "Metformin + Glimepiride",
+    strengthMg: 500,
+    form: "tablet",
+  });
+
+  batch("metformin-sr-500", "b-sr-orig", 20, 400);
+  batch("metformin-sr-alt", "b-sr-alt-exp", 20, 120, "2099-06-15"); // expires before courseEnd + 14d
+  batch("metformin-sr-alt", "b-sr-alt-ok", 10, 150, eligibleExpiry);
+  batch("metformin-sr-unverified", "b-sr-unv", 20, 90, eligibleExpiry);
+
+  // Release mismatch ("SR" vs immediate-release) MUST fail evidence creation with 409
+  const badRelease = await post(
+    `${pharmacy}/catalog/substitution-evidence`,
+    doctor,
+    {
+      originalSkuId: "metformin-sr-500",
+      substituteSkuId: "metformin-ir-500",
+      sourceReference: "SYNTHETIC: mismatched release test",
+      route: "oral",
+      release: "sustained-release",
+      excipients: ["lactose"],
+      independentlyVerified: true,
+    },
+  );
+  expect(badRelease.status).toBe(409);
+
+  for (const [route, release, excipients] of [
+    ["oral", "unknown", ["lactose"]],
+    ["unspecified", "sustained-release", ["lactose"]],
+    ["oral", "sustained-release", []],
+    ["oral", "sustained-release", ["unknown"]],
+  ] as const) {
+    expect(
+      (
+        await post(`${pharmacy}/catalog/substitution-evidence`, doctor, {
+          originalSkuId: "metformin-sr-500",
+          substituteSkuId: "metformin-sr-alt",
+          sourceReference: "SYNTHETIC: incomplete formulation evidence",
+          route,
+          release,
+          excipients,
+          independentlyVerified: true,
+        })
+      ).status,
+    ).toBe(409);
+  }
+
+  // Valid sustained-release pair verification succeeds
+  const validEvidence = await post(
+    `${pharmacy}/catalog/substitution-evidence`,
+    doctor,
+    {
+      originalSkuId: "metformin-sr-500",
+      substituteSkuId: "metformin-sr-alt",
+      sourceReference: "SYNTHETIC: reviewed Jan Aushadhi SR record",
+      route: "oral",
+      release: "sustained-release",
+      excipients: ["lactose", "povidone"],
+      independentlyVerified: true,
+    },
+  );
+  expect(validEvidence.status).toBe(201);
+  const { id: evId } = (await validEvidence.json()) as { id: string };
+
+  // List evidence records & catalog details
+  const evList = await read(
+    `${pharmacy}/catalog/substitution-evidence`,
+    doctor,
+  );
+  expect(evList.status).toBe(200);
+  expect(await evList.json()).toMatchObject({
+    items: [
+      {
+        id: evId,
+        originalSkuId: "metformin-sr-500",
+        substituteSkuId: "metformin-sr-alt",
+        route: "oral",
+        release: "sustained-release",
+        excipients: ["lactose", "povidone"],
+      },
+    ],
+  });
+
+  const { id: encId } = await encounter();
+  expect(
+    (await review(encId, { details: { allergies: ["lactose"] } })).status,
+  ).toBe(200);
+
+  // Generic candidates API surfaces exact savings vs rejection reasons without leaking unverified substitutes
+  const candBlockedRes = await read(
+    `${pharmacy}/generic-candidates?skuId=metformin-sr-500&units=7&courseEnd=${courseEnd}&encounterId=${encId}`,
+    doctor,
+  );
+  expect(candBlockedRes.status).toBe(200);
+  expect(await candBlockedRes.json()).toMatchObject({
+    original: { sku: { id: "metformin-sr-500" }, totalCoursePaise: 2800 },
+    candidates: expect.arrayContaining([
+      expect.objectContaining({
+        sku: expect.objectContaining({ id: "metformin-sr-alt" }),
+        eligible: false,
+        rejectionCode: "EXCIPIENT_ALLERGY",
+      }),
+      expect.objectContaining({
+        sku: expect.objectContaining({ id: "metformin-ir-500" }),
+        verified: false,
+        eligible: false,
+        rejectionCode: "RELEASE_MISMATCH",
+      }),
+      expect.objectContaining({
+        sku: expect.objectContaining({ id: "metformin-sr-unverified" }),
+        verified: false,
+        eligible: false,
+        rejectionCode: "UNVERIFIED_PAIR",
+      }),
+    ]),
+  });
+
+  // Update review without excipient allergy -> verified candidate becomes eligible with exact integer-paise savings
+  expect(
+    (await review(encId, { expectedRevision: 1, details: { allergies: [] } }))
+      .status,
+  ).toBe(200);
+  const candOkRes = await read(
+    `${pharmacy}/generic-candidates?skuId=metformin-sr-500&units=7&courseEnd=${courseEnd}&encounterId=${encId}`,
+    doctor,
+  );
+  expect(await candOkRes.json()).toMatchObject({
+    original: { totalCoursePaise: 2800 },
+    candidates: expect.arrayContaining([
+      expect.objectContaining({
+        sku: expect.objectContaining({ id: "metformin-sr-alt" }),
+        verified: true,
+        eligible: true,
+        eligibleUnits: 10,
+        totalCoursePaise: 1050,
+        savingsPaise: 1750,
+        rejectionCode: null,
+      }),
+    ]),
+  });
+
+  // PRUNE suggest-search returns authoritative SKUs matching mock terms and rejects hallucinated/malformed output
+  const searchTransport = {
+    fetch: async () =>
+      Response.json({
+        model: "gemini/gemini-3.5-flash-lite",
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({ terms: ["Metformin", "Glycomet"] }),
+            },
+            finish_reason: "stop",
+          },
+        ],
+      }),
+  };
+  const searchRes = await fixture.request("/prune/clinical/suggest-search", {
+    token: doctor,
+    method: "POST",
+    body: { query: "glycomet" },
+    bindings: { PRUNE_CLINICAL_FIXTURE: searchTransport },
+  });
+  expect(searchRes.status).toBe(200);
+  const searchBody = (await searchRes.json()) as {
+    matches: Array<{ id: string }>;
+    provenance: { provider: string };
+  };
+  expect(searchBody.provenance.provider).toBe("mock");
+  expect(searchBody.matches.some((m) => m.id === "metformin-sr-500")).toBe(
+    true,
+  );
+  expect(searchBody.matches.some((m) => m.id === "metformin-sr-alt")).toBe(
+    true,
+  );
+
+  const localFallbackSearch = await fixture.request(
+    "/prune/clinical/suggest-search",
+    {
+      token: doctor,
+      method: "POST",
+      body: { query: "metformin" },
+    },
+  );
+  expect(localFallbackSearch.status).toBe(200);
+  expect(
+    (await localFallbackSearch.json()) as { provenance: { provider: string } },
+  ).toMatchObject({
+    provenance: { provider: "local" },
+  });
+
+  // PRUNE explain-rejection protects exact numbers/names and rejects mutated AI claims (502)
+  const badRejectAi = {
+    fetch: async () =>
+      Response.json({
+        model: "gemini/gemini-3.5-flash-lite",
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                translation: "Changed strength 999 mg!",
+              }),
+            },
+            finish_reason: "stop",
+          },
+        ],
+      }),
+  };
+  expect(
+    (
+      await fixture.request("/prune/clinical/explain-rejection", {
+        token: doctor,
+        method: "POST",
+        body: {
+          encounterId: encId,
+          skuId: "metformin-sr-500",
+          substituteSkuId: "metformin-ir-500",
+          rejectionCode: "RELEASE_MISMATCH",
+          targetLanguage: "te-IN",
+        },
+        bindings: { PRUNE_CLINICAL_FIXTURE: badRejectAi },
+      })
+    ).status,
+  ).toBe(502);
+
+  // When AI is unavailable, explain-rejection returns 5-language template fallback
+  const tplReject = await fixture.request("/prune/clinical/explain-rejection", {
+    token: doctor,
+    method: "POST",
+    body: {
+      encounterId: encId,
+      skuId: "metformin-sr-500",
+      substituteSkuId: "metformin-ir-500",
+      rejectionCode: "RELEASE_MISMATCH",
+      targetLanguage: "te-IN",
+    },
+  });
+  expect(tplReject.status).toBe(200);
+  expect(await tplReject.json()).toMatchObject({
+    provenance: { provider: "template" },
+    translation: expect.stringContaining("500 mg"),
+  });
+
+  // Unauthorized cashier cannot read foreign encounter in explain-rejection or write evidence
+  expect(
+    (
+      await post(`${pharmacy}/catalog/substitution-evidence`, cashier, {
+        originalSkuId: "metformin-sr-500",
+        substituteSkuId: "metformin-sr-unverified",
+        sourceReference: "SYNTHETIC: unauthorized",
+        route: "oral",
+        release: "sustained-release",
+        excipients: [],
+        independentlyVerified: true,
+      })
+    ).status,
+  ).toBe(403);
+
+  // Full sign -> POS quote (includes linesSummary & savings) -> atomic cash sale & balanced journal
+  const subDraft = order(encId, "metformin-sr-500");
+  subDraft.lines[0]!.approvedSubstituteSkuId = "metformin-sr-alt";
+  const subApproval = await approvalFor(subDraft);
+  const signedSub = await sign(subDraft, subApproval);
+  expect(signedSub.status).toBe(201);
+  const { id: subRxId } = (await signedSub.json()) as { id: string };
+
+  const posQuote = await (
+    await read(`${pharmacy}/inflow/${subRxId}/quote`, cashier)
+  ).json();
+  expect(posQuote).toMatchObject({
+    complete: true,
+    totalPaise: 1050,
+    linesSummary: [
+      {
+        prescribedSku: { id: "metformin-sr-500" },
+        finalSku: { id: "metformin-sr-alt" },
+        originalTotalPaise: 2800,
+        quotedTotalPaise: 1050,
+        savingsPaise: 1750,
+        substitutionEvidenceId: evId,
+      },
+    ],
+  });
 });

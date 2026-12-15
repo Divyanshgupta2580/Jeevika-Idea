@@ -1,8 +1,31 @@
-import { readProviderJson } from "../../http";
+import { clinicalPruneRouter } from "./clinical";
+import {
+  providerTimeoutMs,
+  resolveGatewayModels,
+} from "./provider";
+import {
+  reserveAiQuota,
+  resolveGeminiCredential,
+  tenantAiQuotaOrg,
+  tripCircuitBreaker,
+} from "./quota";
+import { incrementAuthLimit } from "../../auth-rate";
+import { staffCredential } from "../../staff-cookie";
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
-import { redact } from "../../../../packages/ai/gateway";
+import {
+  AiProviderError,
+  GeminiWorkerAdapter,
+  GroqSupervisorAdapter,
+  MockAiAdapter,
+  createAiGateway,
+  detectPromptOrToolInjection,
+  redact,
+  resolveGeminiWorkerModel,
+  resolveGroqSupervisorModel,
+  type AiTokenUsage,
+} from "../../../../packages/ai/gateway";
 import type { IntegrationContext } from "../../context";
 import { tenantDb } from "../../database";
 import { validateStaffSession } from "../../staff-session";
@@ -34,10 +57,6 @@ const safeFallback = "Request stopped by the clinical prompt firewall.";
 const gatewayCheckPrompt =
   "Explain how to confirm or reschedule a clinic appointment without including personal details.";
 const text = z.string().trim().min(1).max(4000);
-const providerBase = "https://api.withprune.com/v1";
-const providerUrl = `${providerBase}/chat/completions`;
-const providerTimeoutMs = 3800;
-const providerBodyLimit = 32_768;
 // Bump when the synthetic egress policy, redaction requirements or parser changes.
 const policyVersion = "synthetic-appointment-v2";
 const chatInput = z.strictObject({
@@ -50,23 +69,18 @@ const previewInput = z
     identifiers: z.array(z.string().trim().min(1).max(200)).max(30).default([]),
   })
   .strict();
-const providerResponse = z.object({
-  choices: z.array(
-    z.object({
-      message: z.object({ content: z.string().trim().min(1).max(5000) }),
-    }),
-  ),
-  prune_metadata: z
-    .object({
-      cache_hit: z.boolean().optional(),
-    })
-    .optional(),
-});
-
 type GatewayContext = Context<IntegrationContext>;
 type GatewayResult =
   | { kind: "local"; response: string }
-  | { kind: "upstream"; response: string; upstreamCacheHit: boolean | null; latencyMs: number }
+  | {
+      kind: "upstream";
+      response: string;
+      model: string;
+      provider: string;
+      upstreamCacheHit: boolean | null;
+      latencyMs: number;
+      usage?: AiTokenUsage;
+    }
   | { kind: "unavailable" }
   | { kind: "invalidated" };
 const unavailable = { kind: "unavailable" } as const;
@@ -124,10 +138,81 @@ function keepAlive(c: GatewayContext, job: Promise<void>) {
   executionContext?.waitUntil(job);
 }
 
+function usesTestGatewayFixture(c: GatewayContext) {
+  return (
+    c.env.ENVIRONMENT === "test" &&
+    Boolean(c.env.AI_GATEWAY_FIXTURE)
+  );
+}
+
 function configured(c: GatewayContext) {
-  const base = (c.env.PRUNE_BASE_URL ?? providerBase).trim().replace(/\/+$/, "");
-  return Boolean(c.env.PRUNE_API_KEY?.trim()) &&
-    ["development", "test", "staging"].includes(c.env.ENVIRONMENT) && base === providerBase;
+  if (c.env.AI_KILL_SWITCH === "true") return false;
+  if (usesTestGatewayFixture(c)) return true;
+  return (
+    c.env.AI_LIVE_PROVIDER_ENABLED === "true" &&
+    resolveGeminiCredential(c.env) !== null &&
+    Boolean(c.env.GROQ_API_KEY?.trim()) &&
+    ["development", "test", "staging"].includes(c.env.ENVIRONMENT) &&
+    resolveGeminiWorkerModel(c.env.GEMINI_MODEL, true) !== null &&
+    resolveGroqSupervisorModel(c.env.GROQ_SUPERVISOR_MODEL, true) !== null
+  );
+}
+
+function buildGateway(c: GatewayContext) {
+  const { workerModel, supervisorModel } = resolveGatewayModels(c.env);
+  if (usesTestGatewayFixture(c) && c.env.AI_GATEWAY_FIXTURE) {
+    const fixture = c.env.AI_GATEWAY_FIXTURE;
+    return createAiGateway({
+      environment: c.env.ENVIRONMENT,
+      timeoutMs: providerTimeoutMs,
+      mockAdapter: new MockAiAdapter(async (input, signal) => {
+        const res = await fixture.fetch(
+          new Request("https://ai-gateway.internal/mock/gateway", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(input),
+            signal,
+            redirect: "manual",
+          }),
+        );
+        if (!res.ok) {
+          throw new AiProviderError(
+            res.status === 429 ? "RATE_LIMITED" : "UPSTREAM_ERROR",
+            `Mock gateway returned HTTP ${res.status}`,
+            res.status === 429 ? 429 : 502,
+            "mock",
+          );
+        }
+        const data = (await res.json()) as {
+          content?: string;
+          model?: string;
+          usage?: AiTokenUsage;
+        };
+        if (!data.content) {
+          throw new AiProviderError("INVALID_RESPONSE", "Empty mock response", 502, "mock");
+        }
+        return {
+          provider: "mock",
+          model: data.model ?? "mock-offline-v1",
+          content: data.content,
+          usage: data.usage,
+        };
+      }),
+    });
+  }
+
+  const credential = resolveGeminiCredential(c.env);
+  const geminiKey = credential?.apiKey ?? "";
+  const groqKey = c.env.GROQ_API_KEY?.trim() ?? "";
+  return createAiGateway({
+    liveProviderEnabled:
+      c.env.AI_LIVE_PROVIDER_ENABLED === "true" &&
+      c.env.AI_KILL_SWITCH !== "true",
+    environment: c.env.ENVIRONMENT,
+    timeoutMs: providerTimeoutMs,
+    worker: new GeminiWorkerAdapter({ apiKey: geminiKey, model: workerModel }),
+    supervisor: new GroqSupervisorAdapter({ apiKey: groqKey, model: supervisorModel }),
+  });
 }
 
 function redactPreview(input: string, identifiers: string[]) {
@@ -186,8 +271,13 @@ pruneRouter.get("/status", platformAccess, async (c) => {
       local_latency_ms: number | null;
       upstream_latency_ms: number | null;
     }>();
+  const models = resolveGatewayModels(c.env);
   return c.json({
-    provider: "Prune AI",
+    provider: "JEEVIKA AI Gateway",
+    pruneDeprecated: true,
+    liveProviderEnabled: c.env.AI_LIVE_PROVIDER_ENABLED === "true",
+    workerModel: models.workerModel,
+    supervisorModel: models.supervisorModel,
     configured: configured(c),
     checkScope: "SYNTHETIC_APPOINTMENT",
     requests: metrics?.requests ?? 0,
@@ -231,7 +321,7 @@ pruneRouter.delete("/cache", platformAccess, async (c) => {
   const db = scopedDb(c);
   const [, result] = await db.batch([
     db.statement(`INSERT INTO prune_cache_generation (org_id, generation) VALUES (:org, 1)
-      ON CONFLICT(org_id) DO UPDATE SET generation = generation + 1`),
+      ON CONFLICT(org_id) DO UPDATE SET generation = prune_cache_generation.generation + 1`),
     db.statement("DELETE FROM prune_gateway_cache WHERE org_id = :org"),
   ]);
   return c.json({ cleared: result?.meta.changes ?? 0 });
@@ -296,6 +386,14 @@ async function gatewayChat(c: GatewayContext, prompt: string | undefined) {
       403,
     );
   }
+  const injection = detectPromptOrToolInjection(prompt);
+  if (injection.blocked) {
+    await logEvent(c, `waf:${injection.category ?? "Injection"}`, start);
+    return c.json(
+      { blocked: true, verdict: "BLOCKED_INJECTION", reason: safeFallback },
+      403,
+    );
+  }
 
   // Only the fixed, non-clinical availability check is approved for external processing.
   // Regex masking by itself cannot de-identify arbitrary clinical free text.
@@ -308,22 +406,19 @@ async function gatewayChat(c: GatewayContext, prompt: string | undefined) {
   }
 
   const principal = c.get("principal");
-  const apiKey = c.env.PRUNE_API_KEY?.trim();
-  if (!apiKey) return gatewayUnavailable(c);
-  const model = c.env.PRUNE_MODEL || "gemini/gemini-3.5-flash-lite";
-  const body = JSON.stringify({
-    model,
-    messages: [{ role: "user", content: gatewayCheckPrompt }],
-    max_tokens: 150,
-  });
+  const { workerModel, supervisorModel } = resolveGatewayModels(c.env);
   // Eligibility is restricted to a non-clinical constant, with no patient,
   // consent record, identifiers or patient-derived redaction input.
+  const secretMaterial =
+    c.env.AUTH_TOTP_ENCRYPTION_KEY?.trim() ||
+    c.env.GEMINI_API_KEY?.trim() ||
+    "jeevika-ai-gateway-local-cache-key";
   const hmacKey = await crypto.subtle.importKey(
-    "raw", new TextEncoder().encode(apiKey), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
+    "raw", new TextEncoder().encode(secretMaterial), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
   );
   const digest = await crypto.subtle.sign("HMAC", hmacKey, new TextEncoder().encode(JSON.stringify([
     policyVersion, c.env.ENVIRONMENT, principal.orgId, principal.userId, principal.clinicId,
-    principal.role, providerUrl, body,
+    principal.role, workerModel, supervisorModel, gatewayCheckPrompt,
   ])));
   // Reuse the current model column as the cache identity. Unversioned legacy
   // rows are ignored and remain removable through the existing cache clear.
@@ -346,7 +441,7 @@ async function gatewayChat(c: GatewayContext, prompt: string | undefined) {
     }
     const flight = await joinFlight(
       `${databaseScope(c)}:${key}:${state.generation}`, c.req.raw.signal,
-      (signal) => resolveMiss(c, key, state.generation, apiKey, body, signal),
+      (signal) => resolveMiss(c, key, state.generation, signal),
       (job) => keepAlive(c, job),
       () => keepAlive(c, recordEvent(c, "flight:joined", start)),
     );
@@ -384,13 +479,15 @@ async function gatewayChat(c: GatewayContext, prompt: string | undefined) {
   }
   return c.json({
     success: true, cached: result.upstreamCacheHit === true, response: result.response,
-    gateway: "Prune AI", provenance: "PRUNE_UPSTREAM",
+    gateway: "JEEVIKA AI Gateway", provenance: result.provider === "mock" ? "MOCK_GATEWAY" : "AI_GATEWAY_UPSTREAM",
+    model: result.model,
     upstreamCacheHit: result.upstreamCacheHit, latencyMs: result.latencyMs,
+    ...(result.usage ? { usage: result.usage } : {}),
   });
 }
 
 function gatewayUnavailable(c: GatewayContext) {
-  return c.json({ error: "Prune did not return a usable response." }, 503);
+  return c.json({ error: "AI Gateway live providers are unavailable." }, 503);
 }
 
 async function cacheState(c: GatewayContext, key: string) {
@@ -411,9 +508,10 @@ async function readGeneration(c: GatewayContext) {
 
 async function currentAuthorization(c: GatewayContext): Promise<200 | 401 | 403 | 503> {
   const principal = c.get("principal");
-  const bearer = c.req.header("Authorization") ?? "";
+  const token = staffCredential(c)?.token;
+  if (!token) return 401;
   try {
-    const session = await validateStaffSession(c.env, bearer.slice(7));
+    const session = await validateStaffSession(c.env, token);
     if (!session) return 401;
     const current = session.principal;
     return current.role === "SUPER_ADMIN" && current.orgId === principal.orgId &&
@@ -424,7 +522,10 @@ async function currentAuthorization(c: GatewayContext): Promise<200 | 401 | 403 
 }
 
 async function resolveMiss(
-  c: GatewayContext, key: string, generation: number, apiKey: string, body: string, deadline: AbortSignal,
+  c: GatewayContext,
+  key: string,
+  generation: number,
+  deadline: AbortSignal,
 ): Promise<GatewayResult> {
   let current: Awaited<ReturnType<typeof cacheState>>;
   try {
@@ -440,41 +541,72 @@ async function resolveMiss(
 
   const start = performance.now();
   const timeout = AbortSignal.timeout(providerTimeoutMs);
+  const principal = c.get("principal");
+  const { workerModel } = resolveGatewayModels(c.env);
+  const credential = resolveGeminiCredential(c.env);
+  const quota = await reserveAiQuota({
+    db: c.env.DB,
+    env: c.env,
+    orgId: principal.orgId,
+    clinicId: principal.clinicId,
+    userId: principal.userId,
+    clientIp: c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for"),
+    task: "admin_appointment_check",
+    provider: usesTestGatewayFixture(c) ? "mock" : "gemini",
+    model: workerModel,
+    projectId: credential?.projectId ?? "unassigned",
+    groqOrgId: c.env.AI_GROQ_ORG_ID,
+  });
+  if (!quota.allowed) {
+    await recordEvent(c, `quota:${quota.limitDimension}`, start);
+    return unavailable;
+  }
+
   keepAlive(c, recordEvent(c, "provider:attempt", start));
   let rateLimited = false;
   let result: Extract<GatewayResult, { kind: "upstream" }>;
   try {
-    const upstream = await fetch(providerUrl, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      signal: AbortSignal.any([timeout, deadline]),
-      redirect: "manual",
-      body,
-    });
-    if (!upstream.ok) {
-      rateLimited = upstream.status === 429;
-      void upstream.body?.cancel().catch(() => {});
-      throw new Error("Provider unavailable");
+    const gateway = buildGateway(c);
+    const leaseBudgetMs = Math.max(100, quota.leaseExpiresAtMs - Date.now() - 1000);
+    const out = await gateway.execute(
+      {
+        task: "admin_appointment_check",
+        prompt: gatewayCheckPrompt,
+        maxOutputTokens: 128,
+        requiresSupervision: true,
+      },
+      AbortSignal.any([timeout, deadline, AbortSignal.timeout(leaseBudgetMs)]),
+    );
+    if (out.usage) {
+      console.info(JSON.stringify({ event: "ai-gateway:tokens", capability: "gateway-check", provider: out.provider, model: out.model, ...out.usage }));
     }
-    const data = providerResponse.parse(await readProviderJson(upstream, providerBodyLimit));
-    const choice = data.choices[0];
-    if (!choice || timeout.aborted || deadline.aborted) throw new Error("No timely provider response");
-    const header = upstream.headers.get("X-Prune-Cache-Hit");
     result = {
       kind: "upstream",
-      response: choice.message.content,
-      upstreamCacheHit: header === "true" || header === "false"
-        ? header === "true" : data.prune_metadata?.cache_hit ?? null,
-      latencyMs: Math.round(performance.now() - start),
+      response: out.content,
+      provider: out.provider,
+      model: out.model,
+      upstreamCacheHit: false,
+      latencyMs: out.latencyMs,
+      ...(out.usage ? { usage: out.usage } : {}),
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof AiProviderError && error.code === "RATE_LIMITED") {
+      rateLimited = true;
+      await tripCircuitBreaker(
+        c.env.DB,
+        error.provider === "groq" ? "groq" : "gemini",
+        error.resetHeaderRaw,
+      ).catch(() => {});
+    }
     const event = timeout.aborted || deadline.aborted
       ? "provider:timeout" : rateLimited ? "provider:rate-limited" : "provider:failure";
     await recordEvent(c, event, start);
     return unavailable;
+  } finally {
+    await quota.releaseConcurrency();
   }
 
-  await recordEvent(c, result.upstreamCacheHit ? "provider:cache-hit" : "provider:success", start);
+  await recordEvent(c, "provider:success", start);
   // A revoked owner must not write; other callers can still independently pass
   // their own delivery checks. The generation predicate is atomic with the write.
   if (await currentAuthorization(c) !== 200 || deadline.aborted) return result;
@@ -514,3 +646,131 @@ pruneRouter.post("/gateway/chat", platformAccess, async (c) => {
 pruneRouter.post("/gateway/check", platformAccess, (c) =>
   gatewayChat(c, gatewayCheckPrompt),
 );
+
+
+const fixedCopy = {
+  "save-changes": "Save changes",
+  "try-again": "Try again",
+  "language-preference": "Language preference",
+} as const;
+const locales = {
+  "hi-IN": { label: "Hindi", script: /\p{Script=Devanagari}/u },
+  "pa-IN": { label: "Punjabi", script: /\p{Script=Gurmukhi}/u },
+  "ta-IN": { label: "Tamil", script: /\p{Script=Tamil}/u },
+  "te-IN": { label: "Telugu", script: /\p{Script=Telugu}/u },
+} as const;
+const copyInput = z.strictObject({
+  key: z.enum(["save-changes", "try-again", "language-preference"]),
+  locale: z.enum(["hi-IN", "pa-IN", "ta-IN", "te-IN"]),
+});
+const copyOutput = z.strictObject({
+  translation: z.string().trim().min(1).max(160).regex(/^[\p{L}\p{M} .!?।]+$/u),
+});
+const copyVersion = "fixed-ui-copy-v1";
+let activeCopyRequests = 0;
+
+pruneRouter.post("/gateway/translate-copy", platformAccess, async (c) => {
+  const start = performance.now();
+  const input = await phase4Body(c.req.raw, copyInput);
+  const limitText = c.env.AI_COPY_DAILY_LIMIT ?? c.env.PRUNE_COPY_DAILY_LIMIT ?? "";
+  const limit = /^[1-9][0-9]?$/.test(limitText) ? Number(limitText) : 0;
+  if (!configured(c) || limit < 1 || limit > 20) {
+    return gatewayUnavailable(c);
+  }
+  if (activeCopyRequests >= 2) return c.json({ error: "Translation capacity reached." }, 429);
+
+  const original = fixedCopy[input.key];
+  const target = locales[input.locale];
+  activeCopyRequests++;
+  let releaseCopyLease: (() => Promise<void>) | undefined;
+  try {
+    const principal = c.get("principal");
+    const quotaDb = tenantDb({
+      db: c.env.DB,
+      orgId: tenantAiQuotaOrg(principal.orgId),
+    });
+    const actor = principal.userId;
+    if (!await incrementAuthLimit(quotaDb, "prune-copy-actor", actor, 2, 60_000) ||
+        !await incrementAuthLimit(quotaDb, "prune-copy-org", "fixed-interface", limit, 86_400_000)) {
+      await recordEvent(c, "copy:budget-exhausted", start);
+      return c.json({ error: "Translation budget reached." }, 429);
+    }
+    const { workerModel } = resolveGatewayModels(c.env);
+    const credential = resolveGeminiCredential(c.env);
+    const quota = await reserveAiQuota({
+      db: c.env.DB,
+      env: c.env,
+      orgId: principal.orgId,
+      clinicId: principal.clinicId,
+      userId: principal.userId,
+      clientIp: c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for"),
+      task: "admin_ui_copy_translation",
+      provider: usesTestGatewayFixture(c) ? "mock" : "gemini",
+      model: workerModel,
+      projectId: credential?.projectId ?? "unassigned",
+      groqOrgId: c.env.AI_GROQ_ORG_ID,
+    });
+    if (!quota.allowed) {
+      await recordEvent(c, `copy:quota:${quota.limitDimension}`, start);
+      return c.json({ error: "Translation budget reached." }, quota.httpStatus);
+    }
+    releaseCopyLease = quota.releaseConcurrency;
+    const leaseBudgetMs = Math.max(100, quota.leaseExpiresAtMs - Date.now() - 1000);
+    const signal = AbortSignal.any([
+      c.req.raw.signal,
+      AbortSignal.timeout(providerTimeoutMs),
+      AbortSignal.timeout(leaseBudgetMs),
+    ]);
+    const out = await buildGateway(c).execute(
+      {
+        task: "admin_ui_copy_translation",
+        systemInstruction: "Translate fixed UI copy only. Return JSON {\"translation\":\"...\"}.",
+        prompt: JSON.stringify({ original, targetLanguage: target.label }),
+        maxOutputTokens: 128,
+        requiresSupervision: true,
+        responseSchema: {
+          type: "object",
+          properties: { translation: { type: "string" } },
+          required: ["translation"],
+        },
+      },
+      signal,
+    );
+    const output = copyOutput.parse(JSON.parse(out.content));
+    if (!target.script.test(output.translation) || signal.aborted) {
+      throw new Error("Provider result outside the copy policy");
+    }
+    if (out.usage) {
+      console.info(JSON.stringify({ event: "ai-gateway:tokens", capability: "fixed-ui-copy", provider: out.provider, model: out.model, ...out.usage }));
+    }
+    await recordEvent(c, "copy:validated", start);
+    const authorization = await currentAuthorization(c);
+    if (authorization !== 200) return c.json({ error: "Translation access changed." }, authorization);
+    if (signal.aborted) return gatewayUnavailable(c);
+    return c.json({
+      key: input.key, original, translation: output.translation, locale: input.locale, reviewStatus: "draft",
+      provenance: {
+        provider: out.provider,
+        model: out.model,
+        promptVersion: copyVersion,
+        generatedAt: new Date().toISOString(),
+        ...(out.usage ? { usage: out.usage } : {}),
+      },
+    });
+  } catch (error) {
+    if (error instanceof AiProviderError && error.code === "RATE_LIMITED") {
+      await tripCircuitBreaker(
+        c.env.DB,
+        error.provider === "groq" ? "groq" : "gemini",
+        error.resetHeaderRaw,
+      ).catch(() => {});
+    }
+    await recordEvent(c, "copy:unavailable", start);
+    return gatewayUnavailable(c);
+  } finally {
+    await releaseCopyLease?.();
+    activeCopyRequests--;
+  }
+});
+
+pruneRouter.route("/clinical", clinicalPruneRouter);

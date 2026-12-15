@@ -1,4 +1,3 @@
-import jeevikaLogo from "@/assets/jeevika-logo-480.webp";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
@@ -15,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { usePublicHospital } from "@/context/HospitalContextValue";
+import { toast } from "@/components/ui/use-toast";
 import { authService } from "@/lib/authService";
 import { patientRequest, patientToken, setPatientToken } from "@/lib/patientApi";
 import {
@@ -154,10 +154,12 @@ export function LandingNavbar() {
         await patientRequest("/auth/patient/logout", {
           method: "POST",
           token: patientToken(),
-        }).catch(() => undefined);
+        });
         setPatientToken(null);
       }
       closeMenu();
+    } catch {
+      toast({ title: "Sign-out could not be confirmed. Try again.", variant: "destructive" });
     } finally {
       setSigningOut(false);
     }
@@ -253,7 +255,7 @@ export function LandingNavbar() {
                 className="inline-flex min-h-11 items-center rounded-lg px-0.5"
               >
                 <img
-                  src={jeevikaLogo}
+                  src="/assets/logo-jeevika.png"
                   alt="JEEVIKA"
                   width={114}
                   height={38}
@@ -437,7 +439,7 @@ export function LandingNavbar() {
               className="inline-flex items-center"
             >
               <img
-                src={jeevikaLogo}
+                src="/assets/logo-jeevika.png"
                 alt="JEEVIKA"
                 width={108}
                 height={36}

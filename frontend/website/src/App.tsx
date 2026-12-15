@@ -1,3 +1,5 @@
+import { toast } from "@/components/ui/use-toast";
+import { staffCookieSession } from "@/lib/api";
 import { confirmCbcNavigation } from "./features/cbc/navigation";
 import { useState, useEffect, Suspense, type ReactNode } from 'react'
 
@@ -54,8 +56,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { AnalyticsTracker, SeoManager } from '@/components/RouteMetadata';
 import { useRouteEntrance } from '@/lib/transitions';
 import { useScrollReveal } from '@/lib/useScrollReveal';
-import { isLandingPath, JeevikaLoading, notifyPatientBoot, StartupBoot, useStartupActive } from '@/components/JeevikaLoading';
-const WorkspaceStyles = lazyWithRetry(() => import('@/components/layout/WorkspaceStyles'));
+import { JeevikaLoading, notifyPatientBoot, StartupBoot, useStartupActive } from '@/components/JeevikaLoading';
 
 import { WorkspaceErrorBoundary } from '@/components/WorkspaceErrorBoundary'
 import { Button } from '@/components/ui/basic'
@@ -107,9 +108,14 @@ function AppContent() {
     const handleLogout = async () => {
         if (!confirmCbcNavigation()) return;
         const signOut = authService.signOut();
-        localStorage.removeItem('lastActiveView');
-        navigate('/login', { replace: true });
-        await signOut;
+        try {
+            if (staffCookieSession) await signOut;
+            localStorage.removeItem('lastActiveView');
+            navigate('/login', { replace: true });
+            await signOut;
+        } catch {
+            toast({ title: 'Staff sign-out could not be confirmed. Try again.', variant: 'destructive' });
+        }
     };
 
     if (!view) return <Navigate to={landingRoute(verifiedRole)} replace />;
@@ -431,10 +437,10 @@ function AppRouter() {
 
     if (isPasswordRecovery || isResetPath) {
         return (
-            <WorkspaceStyles>
+            <>
                 <ResetPasswordPage />
                 <Suspense fallback={null}><Toaster /></Suspense>
-            </WorkspaceStyles>
+            </>
         )
     }
 
@@ -475,7 +481,7 @@ function AppRouter() {
         <>
             <SeoManager />
             <AnalyticsTracker />
-            {isLandingPath(location.pathname) ? routes : <WorkspaceStyles>{routes}</WorkspaceStyles>}
+            {routes}
         </>
     )
 }

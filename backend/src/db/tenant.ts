@@ -4,6 +4,8 @@
  * Ensures zero cross-tenant leakage across clinics and organizations.
  */
 
+import type { Database, WriteResult } from "../database";
+
 export interface TenantContext {
   orgId: string;
 }
@@ -142,14 +144,14 @@ export interface AuditEventRecord {
 
 export class TenantDb {
   readonly #orgId: string;
-  readonly #db: D1Database;
+  readonly #db: Database;
 
-  constructor(db: D1Database, ctx: TenantContext) {
+  constructor(db: Database, ctx: TenantContext) {
     if (!ctx.orgId || ctx.orgId.trim() === "") {
       throw new Error("TenantDb requires a valid, non-empty orgId context");
     }
-    this.#db = db;
     this.#orgId = ctx.orgId.trim();
+    this.#db = db.forOrganization?.(this.#orgId) ?? db;
   }
 
   // --- Scoped Patient Methods ---
@@ -177,7 +179,7 @@ export class TenantDb {
       dob?: string | null;
       sex?: string | null;
       preferredLang?: string;
-    }): Promise<D1Response> => {
+    }): Promise<WriteResult> => {
       try {
         return await this.#db
           .prepare(
@@ -291,7 +293,7 @@ export class TenantDb {
       chiefComplaint?: string | null;
       status?: string;
       tokenNumber?: number | null;
-    }): Promise<D1Response> => {
+    }): Promise<WriteResult> => {
       return this.#db
         .prepare(
           `INSERT INTO encounters (id, org_id, clinic_id, patient_id, tier, chief_complaint, status, token_number)
@@ -310,7 +312,7 @@ export class TenantDb {
         .run();
     },
 
-    updateStatus: async (id: string, status: string): Promise<D1Response> => {
+    updateStatus: async (id: string, status: string): Promise<WriteResult> => {
       return this.#db
         .prepare(
           "UPDATE encounters SET status = ? WHERE id = ? AND org_id = ?"
@@ -365,7 +367,7 @@ export class TenantDb {
       expiryDate: string;
       stockUnits: number;
       unitPricePaise: number;
-    }): Promise<D1Response> => {
+    }): Promise<WriteResult> => {
       return this.#db
         .prepare(
           `INSERT INTO inventory_batches (id, org_id, clinic_id, salt_name, brand_name, batch_number, expiry_date, stock_units, unit_price_paise)
@@ -404,7 +406,7 @@ export class TenantDb {
       doctorId: string;
       itemsJson: string;
       status?: string;
-    }): Promise<D1Response> => {
+    }): Promise<WriteResult> => {
       return this.#db
         .prepare(
           `INSERT INTO prescriptions (id, org_id, encounter_id, doctor_id, items_json, status)
@@ -431,7 +433,7 @@ export class TenantDb {
       targetType: string;
       targetId: string;
       detailsJson?: string;
-    }): Promise<D1Response> => {
+    }): Promise<WriteResult> => {
       return this.#db
         .prepare(
           `INSERT INTO audit_events (id, org_id, actor_id, action, target_type, target_id, details_json)
@@ -473,7 +475,7 @@ export class TenantDb {
       email?: string | null;
       passwordSalt: string;
       passwordHash: string;
-    }): Promise<D1Response> => {
+    }): Promise<WriteResult> => {
       return this.#db
         .prepare(
           `INSERT INTO patient_credentials
@@ -520,7 +522,7 @@ export class TenantDb {
         .first<PatientCredentialsRecord>();
     },
 
-    updateLastLogin: async (patientId: string): Promise<D1Response> => {
+    updateLastLogin: async (patientId: string): Promise<WriteResult> => {
       return this.#db
         .prepare(
           "UPDATE patient_credentials SET last_login = CURRENT_TIMESTAMP, failed_attempts = 0 WHERE patient_id = ? AND org_id = ?"
@@ -535,7 +537,7 @@ export class TenantDb {
       platform?: string;
       deviceName?: string;
       expiresAt: string;
-    }): Promise<D1Response> => {
+    }): Promise<WriteResult> => {
       return this.#db
         .prepare(
           `INSERT INTO patient_sessions
@@ -567,7 +569,7 @@ export class TenantDb {
         .first<PatientSessionRecord>();
     },
 
-    deleteSession: async (tokenHash: string): Promise<D1Response> => {
+    deleteSession: async (tokenHash: string): Promise<WriteResult> => {
       return this.#db
         .prepare(
           "DELETE FROM patient_sessions WHERE token_hash = ? AND org_id = ?"
@@ -603,7 +605,7 @@ export class TenantDb {
       reminderMorningTime?: string;
       reminderAfternoonTime?: string;
       reminderNightTime?: string;
-    }): Promise<D1Response> => {
+    }): Promise<WriteResult> => {
       return this.#db
         .prepare(
           `INSERT INTO patient_app_preferences
@@ -664,7 +666,7 @@ export class TenantDb {
       koshthaType?: string;
       dietaryGuidelinesJson?: string;
       yogaRecommendationsJson?: string;
-    }): Promise<D1Response> => {
+    }): Promise<WriteResult> => {
       return this.#db
         .prepare(
           `INSERT INTO patient_ayurvedic_profiles
@@ -701,6 +703,6 @@ export class TenantDb {
   };
 }
 
-export function tenantDb(db: D1Database, ctx: TenantContext): TenantDb {
+export function tenantDb(db: Database, ctx: TenantContext): TenantDb {
   return new TenantDb(db, ctx);
 }

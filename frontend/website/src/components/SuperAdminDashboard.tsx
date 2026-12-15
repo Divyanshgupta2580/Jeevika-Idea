@@ -1,13 +1,14 @@
 import { SymbolIcon } from "@/components/ui/SymbolIcon";
 import { useEffect, useState } from 'react'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
-import { dataService as db } from '@/lib/dataService'
-import { authService } from '@/lib/authService'
+import { staffApi } from '@/lib/staffApi'
+import { downloadFile } from '@/lib/downloadFile'
 import { useToast } from '@/components/ui/use-toast'
 import { GlobalSearch } from './GlobalSearch'
 import { Input, Label, Button } from '@/components/ui/basic'
 import { Loader2 } from 'lucide-react'
 import { BillingOverview } from './billing/BillingOverview'
+import { SubscriptionManager } from './billing/SubscriptionManager'
 
 interface SuperAdminDashboardProps {
     onView?: (id: string) => void
@@ -17,7 +18,7 @@ export function SuperAdminDashboard({ onView }: SuperAdminDashboardProps) {
     const { toast } = useToast()
     const [stats, setStats] = useState({
         hospitals: 0,
-        users: 0,
+        users: "—",
         active: 0,
         storage: '0 MB'
     })
@@ -51,22 +52,17 @@ export function SuperAdminDashboard({ onView }: SuperAdminDashboardProps) {
         try {
             setLoading(true)
             // 1. Hospital List & Stats from View
-            const hospitalList = await db.list('hospital_stats_view', {
-                sort: { column: 'created_at', ascending: false }
-            })
+            const { organizations: hospitalList } = await staffApi<{ organizations: Array<{ id: string; name: string; created_at: string }> }>('/platform/organizations')
 
             setHospitals(hospitalList || [])
 
             // Calculate aggregations
             const totalHospitals = hospitalList?.length || 0;
-            const totalUsers = hospitalList?.reduce((sum, h) => sum + (h.total_users || 0), 0) || 0;
-            const activeCount = hospitalList?.filter(h => h.is_active !== false).length || 0;
+            const totalUsers = "—";
+            const activeCount = hospitalList.length;
 
             // Calculate Total Storage
-            const totalMB = hospitalList?.reduce((sum, h) => sum + (h.storage_used_mb || 0), 0) || 0;
-            const formattedStorage = totalMB < 1024
-                ? `${totalMB.toFixed(1)} MB`
-                : `${(totalMB / 1024).toFixed(2)} GB`;
+            const formattedStorage = '—';
 
             setStats({
                 hospitals: totalHospitals,
@@ -76,12 +72,9 @@ export function SuperAdminDashboard({ onView }: SuperAdminDashboardProps) {
             })
 
             // 2. System Activity Logs
-            const logs = await db.list('audit_logs', {
-                sort: { column: 'created_at', ascending: false },
-                limit: 10
-            })
+            const { logs } = await staffApi<{ logs: unknown[] }>('/clinical/command/audit')
 
-            if (logs) setSystemLogs(logs)
+            setSystemLogs(logs.slice(0, 10))
 
         } catch (error) {
             console.error("Super Admin Fetch Error:", error)
@@ -121,27 +114,17 @@ export function SuperAdminDashboard({ onView }: SuperAdminDashboardProps) {
         try {
             toast({ title: 'Registration Started', description: 'Creating hospital & admin account...', duration: 3000 })
 
-            // 1. Sign up new hospital admin using abstracted authService
-            // Note: This might cause a session switch in some providers if not handled on backend.
-            // Ideally, this should be done via a secure RPC that handles both user creation and hospital setup.
-            const user = await authService.signUp(adminEmail, adminPassword, {
-                full_name: adminName,
-                role: 'HOSPITAL_ADMIN'
+            const { grant } = await staffApi<{ grant: string }>('/platform/organizations', {
+                method: 'POST',
+                body: JSON.stringify({ name: hospitalName, slug: hospitalSlug, adminEmail, adminName, password: adminPassword }),
             })
-
-            if (!user) throw new Error("No user created")
-
-            // 2. Call secure RPC to create hospital and bypass RLS
-            await db.callRpc('super_admin_create_hospital', {
-                hospital_name: hospitalName,
-                hospital_slug: hospitalSlug,
-                admin_user_id: user.id,
-                admin_name: adminName
-            })
+            downloadFile(`${hospitalSlug}-activation.json`, JSON.stringify({
+                orgId: hospitalSlug, email: adminEmail, grant,
+            }), 'application/json')
 
             toast({
                 title: 'Hospital Onboarded',
-                description: `Successfully registered ${hospitalName} and created admin account for ${adminName}.`,
+                description: `Share the downloaded 10-minute MFA activation grant privately with ${adminName}.`,
                 className: 'bg-green-50 border-green-200 text-green-900'
             })
 
@@ -241,7 +224,7 @@ export function SuperAdminDashboard({ onView }: SuperAdminDashboardProps) {
                                         </div>
                                         <div className="space-y-2">
                                             <Label className="text-gray-700 font-medium">Temporary Password</Label>
-                                            <Input name="admin_password" type="password" required minLength={6} placeholder="••••••" className="h-11" />
+                                            <Input name="admin_password" type="password" required minLength={12} placeholder="••••••" className="h-11" />
                                         </div>
                                     </div>
                                     <div className="space-y-2">
@@ -413,11 +396,11 @@ export function SuperAdminDashboard({ onView }: SuperAdminDashboardProps) {
                                                                 </div>
                                                             </div>
                                                         </td>
-                                                        <td className="px-6 py-4 text-sm text-gray-600">{h.total_clinics || 0}</td>
+                                                        <td className="px-6 py-4 text-sm text-gray-600">{h.total_clinics ?? "—"}</td>
                                                         <td className="px-6 py-4">
                                                             {getPlanBadge(h.subscription_plan || 'Basic')}
                                                         </td>
-                                                        <td className="px-6 py-4 text-sm font-medium text-gray-700">{(h.total_users || 0).toLocaleString()}</td>
+                                                        <td className="px-6 py-4 text-sm font-medium text-gray-700">{h.total_users?.toLocaleString() ?? "—"}</td>
                                                         <td className="px-6 py-4">
                                                             <div className="flex items-center gap-1.5">
                                                                 {h.is_active !== false ? (
@@ -506,7 +489,7 @@ export function SuperAdminDashboard({ onView }: SuperAdminDashboardProps) {
                         </div>
                     </>
                 ) : (
-                    <BillingOverview />
+                    <SubscriptionManager />
                 )}
 
             </main>

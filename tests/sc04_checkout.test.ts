@@ -136,7 +136,25 @@ async function checkoutFixture() {
   }
   const revokeCashier = () =>
     request("/auth/logout", { method: "POST", token: cashier.token });
-  return { db, sign, checkout, intercept, state, revokeCashier };
+  const quote = (id: string) =>
+    request(`/clinical/pharmacy/inflow/${id}/quote`, { token: cashier.token });
+  const genericQuote = () =>
+    request(
+      `/clinical/pharmacy/generic-candidates?skuId=${r06Sku.id}&units=7&courseEnd=2099-10-01`,
+      { token: doctor.token },
+    );
+  const capabilities = () => request("/capabilities");
+  return {
+    db,
+    sign,
+    quote,
+    genericQuote,
+    capabilities,
+    checkout,
+    intercept,
+    state,
+    revokeCashier,
+  };
 }
 
 function expected(sales: number) {
@@ -259,6 +277,7 @@ it.each(["consent", "allergy", "staff session"] as const)(
 
 it("caps persistent stock conflicts and rolls back without retrying a journal failure", async () => {
   const { db, sign, checkout, intercept, state } = await checkoutFixture();
+  const clock = vi.spyOn(performance, "now");
   try {
     const rx = await sign();
     let attempts = 0;
@@ -270,6 +289,7 @@ it("caps persistent stock conflicts and rolls back without retrying a journal fa
     db.raw.exec(`CREATE TRIGGER synthetic_stock_fault BEFORE INSERT ON reservation_lines
       WHEN EXISTS (SELECT 1 FROM reservation_lines WHERE org_id=NEW.org_id AND reservation_id=NEW.reservation_id)
       BEGIN SELECT RAISE(ABORT,'STOCK_CONFLICT'); END`);
+    clock.mockReturnValue(0);
     const rejected = await checkout(
       rx.prescriptionId,
       crypto.randomUUID(),
@@ -281,6 +301,20 @@ it("caps persistent stock conflicts and rolls back without retrying a journal fa
     });
     expect(attempts).toBe(3);
     expect(await state()).toEqual(expected(0));
+    attempts = 0;
+    const expired = intercept(async (statements) => {
+      attempts += 1;
+      try {
+        return await db.batch(statements);
+      } finally {
+        clock.mockReturnValue(1_000);
+      }
+    });
+    expect(
+      (await checkout(rx.prescriptionId, crypto.randomUUID(), expired)).status,
+    ).toBe(409);
+    expect(attempts).toBe(1);
+    expect(await state()).toEqual(expected(0));
     db.raw.exec(`DROP TRIGGER synthetic_stock_fault;
       CREATE TRIGGER synthetic_journal_fault BEFORE UPDATE ON journals WHEN NEW.ref_type='sale'
       BEGIN SELECT RAISE(ABORT,'SYNTHETIC_JOURNAL_FAILURE'); END`);
@@ -291,6 +325,7 @@ it("caps persistent stock conflicts and rolls back without retrying a journal fa
     expect(attempts).toBe(1);
     expect(await state()).toEqual(expected(0));
   } finally {
+    clock.mockRestore();
     db.close();
   }
 });
@@ -416,6 +451,47 @@ it("recovers a lost batch response from the committed receipt without a second w
     expect(await replay.json()).toEqual(canonical);
     expect(writes).toBe(1);
     expect(await state()).toEqual(expected(1));
+  } finally {
+    db.close();
+  }
+});
+
+it("quotes and fulfills exact signed stock beyond unrelated, expired and reserved batches", async () => {
+  const { db, sign, quote, genericQuote, capabilities, checkout } =
+    await checkoutFixture();
+  try {
+    db.raw.exec(`INSERT INTO sku(org_id,id,brand,salt,strength_mg,form,nti,schedule_h,gst_bps)
+      VALUES('demo','noise','Synthetic noise','Other salt',50,'capsule',0,0,0);
+      WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<5202)
+      INSERT INTO inventory_batches(org_id,id,sku_id,clinic_id,batch_no,expiry,qty_units,reserved_units,price_paise,cost_paise)
+      SELECT 'demo','noise-'||n,CASE WHEN n<=5000 THEN 'noise' ELSE 'synthetic-r06-tablet' END,
+        'north','NOISE-'||n,CASE WHEN n=5202 THEN '2099-12-01' ELSE '2000-01-01' END,1,
+        CASE WHEN n=5202 THEN 1 ELSE 0 END,1,0 FROM ids`);
+    const { prescriptionId } = await sign();
+    const generic = await genericQuote();
+    expect(generic.status).toBe(200);
+    expect(await generic.json()).toMatchObject({
+      original: { eligible: true, eligibleUnits: 22 },
+    });
+    const response = await quote(prescriptionId);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      complete: true,
+      totalPaise: 1715,
+    });
+    expect((await checkout(prescriptionId, crypto.randomUUID())).status).toBe(
+      201,
+    );
+    expect(
+      db.raw
+        .prepare(
+          "SELECT SUM(qty_units) AS units FROM inventory_batches WHERE id LIKE 'noise-%'",
+        )
+        .get(),
+    ).toEqual({ units: 5202 });
+    expect(await (await capabilities()).json()).toMatchObject({
+      dispensing: true,
+    });
   } finally {
     db.close();
   }

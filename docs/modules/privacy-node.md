@@ -1,8 +1,8 @@
 # Personal Privacy Node
 
-## Current scope
+## Retired prototype
 
-Cognee 1.6.5 uses local Aya generation and nomic embeddings, SQLite/LanceDB/Ladybug, telemetry disabled and non-loopback Python socket guard.
+The standalone experiment used local Aya generation and nomic embeddings with SQLite, LanceDB and Ladybug. Its runner and dependency lockfile were retired because the dependency chain requires an affected version of `orjson` and the deployed application has no consumer of the runner.
 
 ## Verification and remaining acceptance criteria
 

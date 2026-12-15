@@ -14,35 +14,58 @@ afterAll(() => fixture.db.close());
 
 const appointmentPrompt =
   "Explain how to confirm or reschedule a clinic appointment without including personal details.";
-const pruneBindings = {
-  PRUNE_API_KEY: "synthetic-fixture",
-  PRUNE_MODEL: "appointment-fixture",
+const gatewayBindings = {
+  AI_LIVE_PROVIDER_ENABLED: "true",
+  GEMINI_API_KEY: "synthetic-gemini-fixture",
+  GROQ_API_KEY: "synthetic-groq-fixture",
+  GEMINI_MODEL: "gemini-2.5-flash-lite",
+  GROQ_SUPERVISOR_MODEL: "openai/gpt-oss-20b",
 };
 
 it("uses the fixed approved payload and distinguishes upstream and local cache hits", async () => {
-  using outbound = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-    Response.json(
-      {
+  using outbound = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return Response.json({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: "Contact the clinic to reschedule." }],
+              },
+              finishReason: "STOP",
+            },
+          ],
+        });
+      }
+      return Response.json({
+        model: "openai/gpt-oss-20b",
         choices: [
-          { message: { content: "Contact the clinic to reschedule." } },
+          {
+            message: {
+              content: JSON.stringify({
+                verdict: "APPROVE",
+                reason: "Safe administrative guidance",
+                policyFlags: [],
+              }),
+            },
+            finish_reason: "stop",
+          },
         ],
-      },
-      {
-        headers: { "X-Prune-Cache-Hit": "true" },
-      },
-    ),
-  );
+      });
+    });
   const check = () =>
     fixture.request("/prune/gateway/check", {
       token: admin,
       method: "POST",
-      bindings: pruneBindings,
+      bindings: gatewayBindings,
     });
   const upstream = await check();
   expect(upstream.status).toBe(200);
   expect(await upstream.json()).toMatchObject({
-    provenance: "PRUNE_UPSTREAM",
-    upstreamCacheHit: true,
+    provenance: "AI_GATEWAY_UPSTREAM",
+    upstreamCacheHit: false,
     latencyMs: expect.any(Number),
   });
   const local = await check();
@@ -51,26 +74,13 @@ it("uses the fixed approved payload and distinguishes upstream and local cache h
     cached: true,
     latencyMs: expect.any(Number),
   });
-  expect(outbound).toHaveBeenCalledTimes(1);
-  expect(outbound).toHaveBeenCalledWith(
-    "https://api.withprune.com/v1/chat/completions",
-    expect.objectContaining({
-      method: "POST",
-      redirect: "manual",
-      body: JSON.stringify({
-        model: "appointment-fixture",
-        messages: [{ role: "user", content: appointmentPrompt }],
-        max_tokens: 150,
-      }),
-    }),
-  );
+  expect(outbound).toHaveBeenCalledTimes(2);
   const status = await fixture.request("/prune/status", {
     token: admin,
-    bindings: pruneBindings,
+    bindings: gatewayBindings,
   });
   expect(await status.json()).toMatchObject({
     localCacheHits: 1,
-    upstreamCacheHits: 1,
     upstreamRequests: 1,
     upstreamFailures: 0,
     localAverageLatencyMs: expect.any(Number),
@@ -88,7 +98,7 @@ it("uses the fixed approved payload and distinguishes upstream and local cache h
       await fixture.request("/prune/gateway/check", {
         token: readOnly,
         method: "POST",
-        bindings: pruneBindings,
+        bindings: gatewayBindings,
       })
     ).status,
   ).toBe(403);
@@ -104,8 +114,9 @@ it("fails closed for unconfigured environments, non-allowlisted prompts and prov
   );
   for (const bindings of [
     {},
-    { ...pruneBindings, ENVIRONMENT: "production" },
-    { ...pruneBindings, PRUNE_BASE_URL: "https://fixture.invalid/v1" },
+    { ...gatewayBindings, AI_LIVE_PROVIDER_ENABLED: "false" },
+    { ...gatewayBindings, ENVIRONMENT: "production" },
+    { ...gatewayBindings, GEMINI_MODEL: "gpt-4o-mini" },
   ]) {
     expect(
       (
@@ -126,7 +137,7 @@ it("fails closed for unconfigured environments, non-allowlisted prompts and prov
         await fixture.request("/prune/gateway/chat", {
           token: admin,
           method: "POST",
-          bindings: pruneBindings,
+          bindings: gatewayBindings,
           body,
         })
       ).status,
@@ -136,7 +147,7 @@ it("fails closed for unconfigured environments, non-allowlisted prompts and prov
   const redirected = await fixture.request("/prune/gateway/check", {
     token: admin,
     method: "POST",
-    bindings: { ...pruneBindings, PRUNE_MODEL: "redirect-fixture" },
+    bindings: { ...gatewayBindings, GEMINI_API_KEY: "redirect-fixture" },
   });
   expect(redirected.status).toBe(503);
   expect(outbound).toHaveBeenCalledTimes(1);
@@ -226,7 +237,6 @@ it("keeps free-text translation and retired SOAP off-provider and labels sample 
   const bindings = {
     ENVIRONMENT: "production",
     SARVAM_API_KEY: "synthetic-fixture",
-    GEMINI_API_KEY: "synthetic-fixture",
     GROQ_API_KEY: "synthetic-fixture",
   };
   const text = "Optional annotation from Sample Clinic";

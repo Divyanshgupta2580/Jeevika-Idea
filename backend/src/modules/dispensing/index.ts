@@ -2,7 +2,12 @@ import { kioskPurposeDenied } from "../kiosk-consent";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
-import { dispensingPlan } from "../../../../packages/engine/dispensing";
+import { courseExpiryCutoff, dispensingPlan } from "../../../../packages/engine/dispensing";
+import {
+  assessSubstitutionEligibility,
+  inferReleaseProfile,
+  normalizeComposition,
+} from "../../../../packages/engine/medicine-equivalence";
 import {
   roundDivide,
   prescriptionApprovalSchema,
@@ -16,8 +21,9 @@ import {
 import type { IntegrationContext } from "../../context";
 import { tenantDb } from "../../database";
 import { equalHash, tokenHash } from "../../security";
+import { staffCredential } from "../../staff-cookie";
 import { staffAccess, staffBody } from "../../staff-access";
-import { validateStaffSession } from "../../staff-session";
+import { assertStepUpIfRequired, validateStaffSession } from "../../staff-session";
 import { clinicalDay, profileAllergies, recordedAllergies, reviewPrescription } from "./prescription-review";
 import { stockWriteoffs } from "./stock-writeoffs";
 import { completedClinicalReceipt } from "./receipt";
@@ -50,13 +56,46 @@ const cashierCheckout = z.strictObject({
 export const clinicalPharmacyRouter = new Hono<IntegrationContext>();
 clinicalPharmacyRouter.route("/inventory", stockWriteoffs);
 
+const batchFields = `b.id,b.sku_id AS skuId,s.brand,s.salt,s.strength_mg AS strengthMg,
+    s.form,s.gst_bps AS gstBps,s.nti,b.clinic_id AS clinicId,b.batch_no AS batchNo,b.expiry,b.qty_units AS quantity,
+    b.reserved_units AS reserved,b.qty_units-b.reserved_units AS available,b.price_paise AS pricePaise,b.cost_paise AS costPaise`;
+type BatchRow = Omit<Batch, "nti"> & { nti: number };
+
+type StockRequirement = { skuId: string; strengthMg: number; form: string; cutoff: string };
+
+async function eligibleBatches(db: Repo, clinicId: string, requirements: StockRequirement[]) {
+  await releaseStaleRefills(db, clinicId);
+  // The extra row preserves the engine's manual-review threshold. The total
+  // covers all qualifying lots even when the planner requires manual review.
+  const { results } = await db.statement(
+    `WITH ranked AS (
+       SELECT ${batchFields},ROW_NUMBER() OVER(PARTITION BY b.sku_id ORDER BY b.expiry,b.price_paise,b.id) AS position,
+         SUM(b.qty_units-b.reserved_units) OVER(PARTITION BY b.sku_id) AS eligibleUnits
+       FROM json_each(?) line
+       CROSS JOIN sku s
+       CROSS JOIN inventory_batches b
+       WHERE s.org_id=:org AND s.id=json_extract(line.value,'$.skuId')
+         AND s.strength_mg=json_extract(line.value,'$.strengthMg') AND s.form=json_extract(line.value,'$.form')
+         AND b.org_id=s.org_id AND b.sku_id=s.id AND b.clinic_id=?
+         AND b.expiry>=json_extract(line.value,'$.cutoff') AND b.qty_units>b.reserved_units
+     )
+     SELECT * FROM ranked WHERE position<=201`,
+    JSON.stringify(requirements), clinicId,
+  ).all<BatchRow & { position: number; eligibleUnits: number }>();
+  return results.map(({ position: _position, ...batch }) => ({ ...batch, nti: Boolean(batch.nti) }));
+}
+
+function signedBatches(db: Repo, rx: Prescription, day: string) {
+  // Signing rejects duplicate final SKUs.
+  return eligibleBatches(db, rx.clinicId, rx.lines.filter((line) => line.courseEnd >= day)
+    .map(({ skuId, strengthMg, form, courseEnd }) => ({ skuId, strengthMg, form, cutoff: courseExpiryCutoff(courseEnd) })));
+}
+
 async function batches(db: Repo, clinicId: string, skuIds?: string[]) {
   await releaseStaleRefills(db, clinicId);
   const { results } = await db
     .statement(
-      `SELECT b.id,b.sku_id AS skuId,s.brand,s.salt,s.strength_mg AS strengthMg,
-    s.form,s.gst_bps AS gstBps,s.nti,b.clinic_id AS clinicId,b.batch_no AS batchNo,b.expiry,b.qty_units AS quantity,
-    b.reserved_units AS reserved,b.qty_units-b.reserved_units AS available,b.price_paise AS pricePaise,b.cost_paise AS costPaise
+      `SELECT ${batchFields}
     FROM inventory_batches b JOIN sku s ON s.org_id=b.org_id AND s.id=b.sku_id
     WHERE b.org_id=:org AND b.clinic_id=?
     ${skuIds ? "AND b.sku_id IN (SELECT value FROM json_each(?))" : ""}
@@ -64,8 +103,137 @@ async function batches(db: Repo, clinicId: string, skuIds?: string[]) {
       clinicId,
       ...(skuIds ? [JSON.stringify(skuIds)] : []),
     )
-    .all<Omit<Batch, "nti"> & { nti: number }>();
+    .all<BatchRow>();
   return results.map((batch) => ({ ...batch, nti: Boolean(batch.nti) }));
+}
+
+const inventoryCursorSchema = z.strictObject({
+  e: z.iso.date(),
+  i: z.string().min(1).max(120),
+});
+
+function parseInventoryCursor(after: string | undefined): { e: string; i: string } | null {
+  if (!after) return null;
+  try {
+    const raw = Buffer.from(after, "base64url").toString("utf8");
+    const parsed = inventoryCursorSchema.safeParse(JSON.parse(raw));
+    if (parsed.success) return parsed.data;
+  } catch {
+    // Reject malformed cursor below.
+  }
+  throw new HTTPException(400, { message: "Invalid inventory cursor" });
+}
+
+function encodeInventoryCursor(batch: { expiry: string; id: string }): string {
+  return Buffer.from(JSON.stringify({ e: batch.expiry, i: batch.id }), "utf8").toString("base64url");
+}
+
+const inventoryQuerySchema = z.object({
+  after: z.string().min(1).max(250).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(200),
+  q: z.string().trim().max(100).optional(),
+  expiryOnly: z.enum(["true", "1", "false", "0"]).optional(),
+  batchId: z.string().min(1).max(120).optional(),
+});
+
+async function inventoryOverview(
+  db: Repo,
+  clinicId: string,
+  query: z.infer<typeof inventoryQuerySchema>,
+) {
+  await releaseStaleRefills(db, clinicId);
+  const cursor = parseInventoryCursor(query.after);
+  const day = today();
+  const cutoffDate = new Date(`${day}T00:00:00.000Z`);
+  cutoffDate.setUTCDate(cutoffDate.getUTCDate() + 90);
+  const cutoff = cutoffDate.toISOString().slice(0, 10);
+  const needle = (query.q ?? "").trim().toLowerCase();
+  const expOnly = query.expiryOnly === "true" || query.expiryOnly === "1" ? 1 : 0;
+  const batchId = query.batchId ?? null;
+
+  const summaryMatchExpr = needle
+    ? `(q.batch_id IS NULL OR b.id = q.batch_id)
+       AND (q.exp_only = 0 OR b.expiry <= q.cutoff)
+       AND (instr(lower(s.brand), q.needle) > 0 OR instr(lower(b.batch_no), q.needle) > 0 OR instr(lower(s.salt), q.needle) > 0)`
+    : `(q.batch_id IS NULL OR b.id = q.batch_id)
+       AND (q.exp_only = 0 OR b.expiry <= q.cutoff)`;
+  const summaryJoin = needle
+    ? `JOIN inventory_batches b ON b.org_id = q.org_id AND b.clinic_id = q.clinic_id
+       JOIN sku s ON s.org_id = b.org_id AND s.id = b.sku_id`
+    : `JOIN inventory_batches b ON b.org_id = q.org_id AND b.clinic_id = q.clinic_id`;
+
+  const [summaryRow, pageResult] = await Promise.all([
+    db
+      .statement(
+        `WITH scope AS (SELECT :org AS org_id, ? AS clinic_id, ? AS day, ? AS cutoff, ? AS needle, ? AS exp_only, ? AS batch_id)
+         SELECT
+           COUNT(*) AS totalItems,
+           COALESCE(SUM(CASE WHEN (b.qty_units - b.reserved_units) > 0 AND b.expiry >= q.day THEN 1 ELSE 0 END), 0) AS inStockCount,
+           COALESCE(SUM(CASE WHEN (b.qty_units - b.reserved_units) > 0 AND (b.qty_units - b.reserved_units) <= 10 AND b.expiry >= q.day THEN 1 ELSE 0 END), 0) AS lowStockCount,
+           COALESCE(SUM(CASE WHEN b.expiry >= q.day AND b.expiry <= q.cutoff THEN 1 ELSE 0 END), 0) AS expiringCount,
+           COALESCE(SUM(CASE WHEN b.expiry < q.day THEN 1 ELSE 0 END), 0) AS expiredCount,
+           COALESCE(SUM(CASE WHEN ${summaryMatchExpr} THEN 1 ELSE 0 END), 0) AS matchingItems
+         FROM scope q
+         ${summaryJoin}`,
+        clinicId,
+        day,
+        cutoff,
+        needle,
+        expOnly,
+        batchId,
+      )
+      .first<{
+        totalItems: number;
+        inStockCount: number;
+        lowStockCount: number;
+        expiringCount: number;
+        expiredCount: number;
+        matchingItems: number;
+      }>(),
+    db
+      .statement(
+        `WITH scope AS (SELECT :org AS org_id, ? AS clinic_id, ? AS cutoff, ? AS needle, ? AS exp_only, ? AS batch_id, ? AS after_exp, ? AS after_id)
+         SELECT ${batchFields}
+         FROM inventory_batches b
+         JOIN sku s ON s.org_id = b.org_id AND s.id = b.sku_id
+         CROSS JOIN scope q
+         WHERE b.org_id = (SELECT org_id FROM scope) AND b.clinic_id = (SELECT clinic_id FROM scope)
+           AND (q.batch_id IS NULL OR b.id = q.batch_id)
+           AND (q.exp_only = 0 OR b.expiry <= q.cutoff)
+           AND (q.needle = '' OR instr(lower(s.brand), q.needle) > 0 OR instr(lower(b.batch_no), q.needle) > 0 OR instr(lower(s.salt), q.needle) > 0)
+           AND (q.after_exp IS NULL OR b.expiry > q.after_exp OR (b.expiry = q.after_exp AND b.id > q.after_id))
+         ORDER BY b.expiry, b.id
+         LIMIT ?`,
+        clinicId,
+        cutoff,
+        needle,
+        expOnly,
+        batchId,
+        cursor?.e ?? null,
+        cursor?.i ?? null,
+        query.limit + 1,
+      )
+      .all<BatchRow>(),
+  ]);
+
+  const rows = pageResult.results.slice(0, query.limit).map((batch) => ({
+    ...batch,
+    nti: Boolean(batch.nti),
+  }));
+  const hasMore = pageResult.results.length > query.limit;
+  const last = rows.at(-1);
+  return {
+    batches: rows,
+    nextCursor: hasMore && last ? encodeInventoryCursor(last) : null,
+    summary: summaryRow ?? {
+      totalItems: 0,
+      inStockCount: 0,
+      lowStockCount: 0,
+      expiringCount: 0,
+      expiredCount: 0,
+      matchingItems: 0,
+    },
+  };
 }
 
 const availableRx = `SELECT r.id,r.encounter_id AS encounterId,e.patient_id AS patientId,p.name AS patientName,r.clinic_id AS clinicId,
@@ -121,12 +289,447 @@ async function prescription(
 
 clinicalPharmacyRouter.get("/catalog", staffAccess("DOCTOR"), async (c) => {
   const p = c.get("principal");
-  const { results } = await tenantDb({ db: c.env.DB, orgId: p.orgId })
-    .statement(
-      "SELECT id,brand,salt,strength_mg AS strengthMg,form,nti,schedule_h AS scheduleH FROM sku WHERE org_id=:org ORDER BY brand,id LIMIT 1000",
-    )
-    .all();
-  return c.json({ items: results });
+  const now = new Date().toISOString();
+  const db = tenantDb({ db: c.env.DB, orgId: p.orgId });
+  const [{ results }, evidenceRows] = await Promise.all([
+    db
+      .statement(
+        `SELECT s.id,s.brand,s.salt,s.strength_mg AS strengthMg,s.form,s.nti,s.schedule_h AS scheduleH
+         FROM sku s WHERE s.org_id=:org ORDER BY s.brand,s.id LIMIT 1000`,
+      )
+      .all<Record<string, unknown>>(),
+    db
+      .statement(
+        `SELECT id,original_sku_id AS originalSkuId,substitute_sku_id AS substituteSkuId,
+           source_reference AS sourceReference,route,release_characteristics AS release,
+           excipients_json AS excipientsJson,reviewed_at AS reviewedAt
+         FROM verified_medicine_substitutions
+         WHERE org_id=:org AND revoked_at IS NULL AND reviewed_at<=?
+         ORDER BY reviewed_at DESC,id`,
+        now,
+      )
+      .all<{
+        id: string;
+        originalSkuId: string;
+        substituteSkuId: string;
+        sourceReference: string;
+        route: string;
+        release: string;
+        excipientsJson: string;
+        reviewedAt: string;
+      }>(),
+  ]);
+  const byOriginal = new Map<string, Array<{
+    id: string;
+    substituteSkuId: string;
+    sourceReference: string;
+    route: string;
+    release: string;
+    excipients: string[];
+    reviewedAt: string;
+  }>>();
+  for (const row of evidenceRows.results) {
+    const list = byOriginal.get(row.originalSkuId) ?? [];
+    list.push({
+      id: row.id,
+      substituteSkuId: row.substituteSkuId,
+      sourceReference: row.sourceReference,
+      route: row.route,
+      release: row.release,
+      excipients: z.array(z.string()).parse(JSON.parse(row.excipientsJson)),
+      reviewedAt: row.reviewedAt,
+    });
+    byOriginal.set(row.originalSkuId, list);
+  }
+  return c.json({
+    items: results.map((item) => {
+      const subs = byOriginal.get(String(item.id)) ?? [];
+      return {
+        ...item,
+        verifiedSubstituteIds: subs.map((s) => s.substituteSkuId),
+        verifiedSubstitutions: subs,
+      };
+    }),
+  });
+});
+
+clinicalPharmacyRouter.get(
+  "/catalog/substitution-evidence",
+  staffAccess("DOCTOR", "HOSPITAL_ADMIN", "CLINIC_ADMIN"),
+  async (c) => {
+    const p = c.get("principal");
+    const { results } = await tenantDb({ db: c.env.DB, orgId: p.orgId })
+      .statement(
+        `SELECT v.id,v.original_sku_id AS originalSkuId,v.substitute_sku_id AS substituteSkuId,
+           a.brand AS originalBrand,b.brand AS substituteBrand,
+           v.source_reference AS sourceReference,v.route,v.release_characteristics AS release,
+           v.excipients_json AS excipientsJson,v.reviewed_by AS reviewedBy,
+           v.reviewed_at AS reviewedAt,v.revoked_at AS revokedAt
+         FROM verified_medicine_substitutions v
+         JOIN sku a ON a.org_id=v.org_id AND a.id=v.original_sku_id
+         JOIN sku b ON b.org_id=v.org_id AND b.id=v.substitute_sku_id
+         WHERE v.org_id=:org
+         ORDER BY v.revoked_at IS NOT NULL,v.reviewed_at DESC,v.id LIMIT 500`,
+      )
+      .all<{
+        id: string;
+        originalSkuId: string;
+        substituteSkuId: string;
+        originalBrand: string;
+        substituteBrand: string;
+        sourceReference: string;
+        route: string;
+        release: string;
+        excipientsJson: string;
+        reviewedBy: string;
+        reviewedAt: string;
+        revokedAt: string | null;
+      }>();
+    return c.json({
+      items: results.map(({ excipientsJson, ...row }) => ({
+        ...row,
+        excipients: z.array(z.string()).parse(JSON.parse(excipientsJson)),
+      })),
+    });
+  },
+);
+
+clinicalPharmacyRouter.get(
+  "/generic-candidates",
+  staffAccess("DOCTOR", "CASHIER", "CLINIC_ADMIN", "HOSPITAL_ADMIN"),
+  async (c) => {
+    const p = c.get("principal");
+    const parsed = z
+      .object({
+        skuId: z.string().min(1).max(100),
+        units: z.coerce.number().int().min(1).max(1000).default(1),
+        courseEnd: z.iso.date().default(today()),
+        encounterId: z.uuid().optional(),
+      })
+      .safeParse(c.req.query());
+    if (!parsed.success) {
+      throw new HTTPException(400, { message: "Invalid candidate lookup parameters" });
+    }
+    const { skuId, units, courseEnd, encounterId } = parsed.data;
+    const db = tenantDb({ db: c.env.DB, orgId: p.orgId });
+    const [{ results: allSkus }, { results: evidenceRows }, encounterRow] = await Promise.all([
+      db
+        .statement(
+          `SELECT id,brand,salt,strength_mg AS strengthMg,form,nti,schedule_h AS scheduleH,gst_bps AS gstBps
+           FROM sku WHERE org_id=:org ORDER BY brand,id LIMIT 1000`,
+        )
+        .all<Omit<z.infer<typeof skuSchema>, "nti" | "scheduleH"> & { nti: number; scheduleH: number }>(),
+      db
+        .statement(
+          `SELECT id,original_sku_id AS originalSkuId,substitute_sku_id AS substituteSkuId,
+             source_reference AS sourceReference,route,release_characteristics AS release,
+             excipients_json AS excipientsJson,reviewed_at AS reviewedAt,revoked_at AS revokedAt
+           FROM verified_medicine_substitutions WHERE org_id=:org AND original_sku_id=?`,
+          skuId,
+        )
+        .all<{
+          id: string;
+          originalSkuId: string;
+          substituteSkuId: string;
+          sourceReference: string;
+          route: string;
+          release: string;
+          excipientsJson: string;
+          reviewedAt: string;
+          revokedAt: string | null;
+        }>(),
+      encounterId
+        ? db
+            .statement(
+              `SELECT p.allergies_json AS profileAllergiesJson,
+                 (SELECT json_extract(cr.details_json,'$.allergies') FROM clinical_reviews cr
+                  WHERE cr.org_id=e.org_id AND cr.encounter_id=e.id ORDER BY cr.revision DESC LIMIT 1) AS reviewedAllergiesJson
+               FROM encounters e
+               JOIN patients p ON p.org_id=e.org_id AND p.id=e.patient_id
+               JOIN consents co ON co.org_id=e.org_id AND co.encounter_id=e.id AND co.purpose='care' AND co.revoked_at IS NULL
+               WHERE e.org_id=:org AND e.clinic_id=? AND e.id=?`,
+              p.clinicId,
+              encounterId,
+            )
+            .first<{ profileAllergiesJson: string | null; reviewedAllergiesJson: string | null }>()
+        : Promise.resolve(null),
+    ]);
+    const catalog = allSkus.map((item) => ({
+      ...item,
+      nti: Boolean(item.nti),
+      scheduleH: Boolean(item.scheduleH),
+    }));
+    const originalSku = catalog.find((item) => item.id === skuId);
+    if (!originalSku) throw new HTTPException(404, { message: "Medicine not found in catalog" });
+
+    const allergies = encounterRow
+      ? recordedAllergies(
+          profileAllergies(encounterRow.profileAllergiesJson),
+          profileAllergies(encounterRow.reviewedAllergiesJson),
+        )
+      : [];
+    const cutoff = courseExpiryCutoff(courseEnd);
+    const normSalt = normalizeComposition(originalSku.salt);
+    const candidateSkus = catalog.filter((candidate) =>
+      candidate.id !== originalSku.id && normalizeComposition(candidate.salt) === normSalt,
+    );
+    const requirements = [originalSku, ...candidateSkus].map(({ id, strengthMg, form }) => ({
+      skuId: id, strengthMg, form, cutoff,
+    }));
+    const clinicBatches = await eligibleBatches(db, p.clinicId, requirements);
+    const { results: stocked } = await db.statement(
+      `SELECT ids.value AS skuId FROM json_each(?) ids WHERE EXISTS (
+         SELECT 1 FROM inventory_batches b WHERE b.org_id=:org AND b.clinic_id=?
+           AND b.sku_id=ids.value AND b.qty_units>b.reserved_units
+       )`,
+      JSON.stringify(requirements.map((item) => item.skuId)), p.clinicId,
+    ).all<{ skuId: string }>();
+    const stockedSkus = new Set(stocked.map((item) => item.skuId));
+
+    function evaluateSku(
+      candidate: (typeof catalog)[number],
+      activeEvidence?: {
+        id: string;
+        originalSkuId: string;
+        substituteSkuId: string;
+        route: string;
+        release: string;
+        excipients: string[];
+        sourceReference: string;
+        reviewedAt: string;
+      },
+      revokedExists = false,
+      baselinePaise: number | null = null,
+    ) {
+      const stockBatches = clinicBatches.filter((batch) => batch.skuId === candidate.id);
+      const eligibleUnits = stockBatches[0]?.eligibleUnits ?? 0;
+      const earliestExpiry = stockBatches.map((batch) => batch.expiry).sort()[0] ?? null;
+      const hasAnyStock = stockedSkus.has(candidate.id);
+
+      const equiv = assessSubstitutionEligibility({
+        original: originalSku!,
+        candidate,
+        allergies,
+        activeEvidence,
+        revokedEvidenceExists: revokedExists,
+      });
+
+      const plan = dispensingPlan(
+        {
+          id: encounterId ?? "00000000-0000-4000-8000-000000000000",
+          encounterId: encounterId ?? "00000000-0000-4000-8000-000000000000",
+          patientId: "00000000-0000-4000-8000-000000000000",
+          patientName: "Candidate Check",
+          clinicId: p.clinicId,
+          signedBy: p.userId,
+          signedAt: new Date().toISOString(),
+          signatureHash: "",
+          note: "Check",
+          allergies,
+          reservationId: null,
+          reservationExpiresAt: null,
+          saleId: null,
+          lines: [
+            {
+              ...candidate,
+              id: "00000000-0000-4000-8000-000000000000",
+              skuId: candidate.id,
+              units,
+              courseEnd,
+              directions: "Check",
+              allowEquivalent: false,
+            },
+          ],
+        },
+        { batches: stockBatches },
+        today(),
+      );
+      const totalCoursePaise = plan.complete ? plan.totalPaise : null;
+
+      let rejectionCode = equiv.reasonCode;
+      let rejectionReason: string | null = null;
+      if (rejectionCode === "UNVERIFIED_PAIR") {
+        rejectionReason = "Identical salt alone is insufficient; reviewed catalogue evidence is required.";
+      } else if (rejectionCode === "EVIDENCE_REVOKED") {
+        rejectionReason = "Previous catalogue verification for this pair was revoked.";
+      } else if (rejectionCode === "RELEASE_MISMATCH") {
+        rejectionReason = "Release profile differs from prescribed SKU.";
+      } else if (rejectionCode === "WRONG_STRENGTH") {
+        rejectionReason = "Strength differs from prescribed SKU.";
+      } else if (rejectionCode === "WRONG_FORM") {
+        rejectionReason = "Dosage form differs from prescribed SKU.";
+      } else if (rejectionCode === "NTI_RESTRICTED") {
+        rejectionReason = "Narrow Therapeutic Index medicine is ineligible for substitution.";
+      } else if (rejectionCode === "EXCIPIENT_ALLERGY") {
+        rejectionReason = "Recorded allergy matches a verified excipient.";
+      } else if (rejectionCode === "ALLERGY_CONFLICT") {
+        rejectionReason = "Recorded patient allergy conflicts with this medicine.";
+      } else if (!plan.complete) {
+        rejectionCode = eligibleUnits === 0 && hasAnyStock ? "EXPIRY_BEFORE_COURSE_BUFFER" : "INSUFFICIENT_STOCK";
+        rejectionReason = plan.issues[0]?.reason ?? "Insufficient valid stock through course end + 14 days.";
+      }
+
+      const eligible = equiv.eligible && plan.complete && !rejectionCode;
+      const savingsPaise =
+        eligible && baselinePaise !== null && totalCoursePaise !== null
+          ? baselinePaise - totalCoursePaise
+          : null;
+
+      return {
+        sku: candidate,
+        verified: candidate.id === originalSku!.id || Boolean(activeEvidence),
+        eligible,
+        evidenceId: activeEvidence?.id ?? null,
+        route: activeEvidence?.route ?? null,
+        release: activeEvidence?.release ?? inferReleaseProfile(candidate.brand),
+        excipients: activeEvidence?.excipients ?? [],
+        eligibleUnits,
+        earliestExpiry,
+        totalCoursePaise,
+        savingsPaise,
+        rejectionCode,
+        rejectionReason,
+      };
+    }
+
+    const originalEval = evaluateSku(originalSku);
+    const activeBySub = new Map<string, {
+      id: string;
+      originalSkuId: string;
+      substituteSkuId: string;
+      route: string;
+      release: string;
+      excipients: string[];
+      sourceReference: string;
+      reviewedAt: string;
+    }>();
+    const revokedSubs = new Set<string>();
+    const now = new Date().toISOString();
+    for (const row of evidenceRows) {
+      if (row.revokedAt === null && row.reviewedAt <= now) {
+        activeBySub.set(row.substituteSkuId, {
+          id: row.id,
+          originalSkuId: row.originalSkuId,
+          substituteSkuId: row.substituteSkuId,
+          route: row.route,
+          release: row.release,
+          excipients: z.array(z.string()).parse(JSON.parse(row.excipientsJson)),
+          sourceReference: row.sourceReference,
+          reviewedAt: row.reviewedAt,
+        });
+      } else if (row.revokedAt !== null) {
+        revokedSubs.add(row.substituteSkuId);
+      }
+    }
+
+    const candidates = candidateSkus.map((candidate) =>
+        evaluateSku(
+          candidate,
+          activeBySub.get(candidate.id),
+          revokedSubs.has(candidate.id),
+          originalEval.totalCoursePaise,
+        ),
+      );
+
+    return c.json({
+      original: originalEval,
+      candidates,
+      catalogueLimitations:
+        "Catalogue evidence covers verified local pairs only; unverified same-salt SKUs are excluded pending clinician/pharmacist catalogue verification.",
+    });
+  },
+);
+
+const syntheticEvidence = z.strictObject({
+  originalSkuId: z.string().min(1).max(100),
+  substituteSkuId: z.string().min(1).max(100),
+  sourceReference: z.string().trim().max(400).regex(/^SYNTHETIC: .+/),
+  route: z.string().trim().min(1).max(80),
+  release: z.string().trim().min(1).max(120),
+  excipients: z.array(z.string().trim().min(1).max(100)).max(80),
+  independentlyVerified: z.literal(true),
+});
+
+function syntheticCatalogueAllowed(request: Request, environment: string) {
+  return environment === "test" && ["127.0.0.1", "localhost"].includes(new URL(request.url).hostname);
+}
+
+clinicalPharmacyRouter.post("/catalog/substitution-evidence", staffAccess("DOCTOR"), async (c) => {
+  if (!syntheticCatalogueAllowed(c.req.raw, c.env.ENVIRONMENT))
+    throw new HTTPException(503, { message: "Synthetic catalogue workflow is unavailable" });
+  const input = await staffBody(c.req.raw, syntheticEvidence);
+  const principal = c.get("principal");
+  const db = tenantDb({ db: c.env.DB, orgId: principal.orgId });
+  const [{ results: pairRows }] = await Promise.all([
+    db
+      .statement(
+        "SELECT id,brand,salt,strength_mg AS strengthMg,form,nti,schedule_h AS scheduleH FROM sku WHERE org_id=:org AND id IN (?,?)",
+        input.originalSkuId,
+        input.substituteSkuId,
+      )
+      .all<{
+        id: string;
+        brand: string;
+        salt: string;
+        strengthMg: number;
+        form: "tablet" | "capsule";
+        nti: number;
+        scheduleH: number;
+      }>(),
+  ]);
+  const origSku = pairRows.find((r) => r.id === input.originalSkuId);
+  const subSku = pairRows.find((r) => r.id === input.substituteSkuId);
+  if (origSku && subSku) {
+    const check = assessSubstitutionEligibility({
+      original: { ...origSku, nti: Boolean(origSku.nti), scheduleH: Boolean(origSku.scheduleH) },
+      candidate: { ...subSku, nti: Boolean(subSku.nti), scheduleH: Boolean(subSku.scheduleH) },
+      allergies: [],
+      activeEvidence: {
+        id: "candidate-check",
+        originalSkuId: origSku.id,
+        substituteSkuId: subSku.id,
+        route: input.route,
+        release: input.release,
+        excipients: input.excipients,
+        sourceReference: input.sourceReference,
+        reviewedAt: new Date().toISOString(),
+      },
+    });
+    if (!check.eligible) {
+      throw new HTTPException(409, { message: "Catalogue pair is ineligible or mismatched" });
+    }
+  }
+  const id = crypto.randomUUID();
+  const result = await db.statement(
+    `INSERT INTO verified_medicine_substitutions
+     (org_id,id,original_sku_id,substitute_sku_id,source_reference,reviewed_by,reviewed_at,
+      route,release_characteristics,excipients_json)
+     SELECT a.org_id,?,a.id,b.id,?,?,?,?,?,?
+     FROM sku a JOIN sku b ON b.org_id=a.org_id AND b.id=? AND b.id<>a.id
+     WHERE a.org_id=:org AND a.id=? AND a.nti=0 AND b.nti=0
+       AND lower(a.salt)=lower(b.salt) AND a.strength_mg=b.strength_mg
+       AND a.form=b.form AND a.schedule_h=b.schedule_h
+     ON CONFLICT DO NOTHING`,
+    id, input.sourceReference, principal.userId, new Date().toISOString(), input.route, input.release,
+    JSON.stringify(input.excipients), input.substituteSkuId, input.originalSkuId,
+  ).run();
+  if (result.meta.changes !== 1) throw new HTTPException(409, { message: "Catalogue pair is ineligible or already verified" });
+  return c.json({ id }, 201);
+});
+
+clinicalPharmacyRouter.post("/catalog/substitution-evidence/:id/revoke", staffAccess("DOCTOR"), async (c) => {
+  if (!syntheticCatalogueAllowed(c.req.raw, c.env.ENVIRONMENT))
+    throw new HTTPException(503, { message: "Synthetic catalogue workflow is unavailable" });
+  const id = z.uuid().safeParse(c.req.param("id"));
+  const principal = c.get("principal");
+  if (!id.success) throw new HTTPException(404, { message: "Catalogue evidence unavailable" });
+  const result = await tenantDb({ db: c.env.DB, orgId: principal.orgId }).statement(
+    `UPDATE verified_medicine_substitutions SET revoked_at=?
+     WHERE org_id=:org AND id=? AND reviewed_by=? AND revoked_at IS NULL`,
+    new Date().toISOString(), id.data, principal.userId,
+  ).run();
+  if (result.meta.changes !== 1) throw new HTTPException(404, { message: "Catalogue evidence unavailable" });
+  return c.json({ revoked: true });
 });
 
 const newSku = skuSchema.strict().extend({
@@ -334,9 +937,39 @@ clinicalPharmacyRouter.get("/inflow/:id/quote", posRoles, async (c) => {
   const rx = await prescription(db, p.clinicId, c.req.param("id"));
   if (!rx)
     throw new HTTPException(404, { message: "Prescription unavailable" });
-  return c.json(
-    dispensingPlan(rx, { batches: await batches(db, p.clinicId) }, today()),
-  );
+  const day = today();
+  const plan = dispensingPlan(rx, { batches: await signedBatches(db, rx, day) }, day);
+  const snapshotRow = await db
+    .statement(
+      "SELECT clinical_snapshot_json AS snapshot FROM signed_prescriptions WHERE org_id=:org AND clinic_id=? AND id=?",
+      p.clinicId,
+      rx.id,
+    )
+    .first<{ snapshot: string | null }>();
+  if (!snapshotRow?.snapshot) return c.json(plan);
+  try {
+    const parsedSnapshot = prescriptionQuoteSchema.safeParse({
+      ...JSON.parse(snapshotRow.snapshot),
+      approval: null,
+    });
+    if (!parsedSnapshot.success) return c.json(plan);
+    const linesSummary = parsedSnapshot.data.lines.map((line) => ({
+      prescribedSku: line.prescribedSku,
+      finalSku: line.finalSku,
+      ...(line.substitutionEvidenceId ? { substitutionEvidenceId: line.substitutionEvidenceId } : {}),
+      units: line.units,
+      originalTotalPaise: line.originalTotalPaise,
+      quotedTotalPaise: line.quotedTotalPaise,
+      savingsPaise:
+        line.originalTotalPaise !== null && line.quotedTotalPaise !== null
+          ? Math.max(0, line.originalTotalPaise - line.quotedTotalPaise)
+          : 0,
+      signedAt: rx.signedAt,
+    }));
+    return c.json({ ...plan, linesSummary });
+  } catch {
+    return c.json(plan);
+  }
 });
 
 clinicalPharmacyRouter.get("/receipts/:id", posRoles, async (c) => {
@@ -356,16 +989,23 @@ clinicalPharmacyRouter.get(
   "/inventory",
   staffAccess("CASHIER", "CLINIC_ADMIN", "HOSPITAL_ADMIN"),
   async (c) => {
+    const parsed = inventoryQuerySchema.safeParse(c.req.query());
+    if (!parsed.success) {
+      throw new HTTPException(400, { message: "Invalid inventory filter parameters" });
+    }
     const p = c.get("principal");
-    const stock = await batches(
+    const page = await inventoryOverview(
       tenantDb({ db: c.env.DB, orgId: p.orgId }),
       p.clinicId,
+      parsed.data,
     );
     return c.json({
       batches:
         p.role === "CASHIER"
-          ? stock.map(({ costPaise: _cost, ...batch }) => batch)
-          : stock,
+          ? page.batches.map(({ costPaise: _cost, ...batch }) => batch)
+          : page.batches,
+      nextCursor: page.nextCursor,
+      summary: page.summary,
     });
   },
 );
@@ -421,9 +1061,9 @@ clinicalPharmacyRouter.post("/checkout", posRoles, async (c) => {
   for (let attempt = 0; attempt <= checkoutRetryLimit; attempt += 1) {
     if (attempt > 0) {
       if (!retryAllowed()) break;
-      const authorization = c.req.header("Authorization");
-      const session = authorization?.startsWith("Bearer ")
-        ? await validateStaffSession(c.env, authorization.slice(7))
+      const credential = staffCredential(c);
+      const session = credential
+        ? await validateStaffSession(c.env, credential.token)
         : null;
       if (!session) throw new HTTPException(401, { message: "Staff session required" });
       const current = session.principal;
@@ -432,16 +1072,15 @@ clinicalPharmacyRouter.post("/checkout", posRoles, async (c) => {
         throw new HTTPException(403, { message: "Checkout access changed" });
       }
     }
-    const [rx, stock] = await Promise.all([
-      prescription(db, p.clinicId, payload.prescriptionId),
-      batches(db, p.clinicId),
-    ]);
+    const rx = await prescription(db, p.clinicId, payload.prescriptionId);
     if (!rx) {
       const winner = await replay();
       if (winner) return reply(winner, 200);
       throw new HTTPException(404, { message: "Prescription unavailable" });
     }
-    const plan = dispensingPlan(rx, { batches: stock }, today());
+    const day = today();
+    const stock = await signedBatches(db, rx, day);
+    const plan = dispensingPlan(rx, { batches: stock }, day);
     if (!plan.complete || plan.totalPaise !== payload.expectedTotalPaise) {
       const winner = await replay();
       if (winner) return reply(winner, 200);
@@ -622,6 +1261,7 @@ postedLedgerRouter.get(
 );
 
 postedLedgerRouter.post("/lock", staffAccess("SUPER_ADMIN"), async (c) => {
+  assertStepUpIfRequired(c);
   const p = c.get("principal");
   const { lockDate } = await staffBody(
     c.req.raw,

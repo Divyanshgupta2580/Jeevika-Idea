@@ -32,15 +32,13 @@ import { Button, Input } from "@/components/ui/basic";
 import { EmptyState, InlineBanner } from "@/components/ui/design-primitives";
 import { DocumentReview, VoiceControls } from "@/features/patient/capture";
 import { patientRequest, patientToken, usePatientData, usePatientSessionToken } from "@/lib/patientApi";
+import { formatWebsiteDate, formatWebsiteDateTime } from "@/lib/localeFormat";
+import { useWebsiteLocale } from "@/components/WebsiteLanguageSelect";
 import { PatientGoldUnderline } from "./PatientPortalShell";
 
 const ENDPOINT = "/home/companion";
 
-const dateFmt = new Intl.DateTimeFormat("en-IN", {
-  dateStyle: "medium",
-  timeZone: "Asia/Kolkata",
-});
-const formatDate = (value: string) => dateFmt.format(new Date(value));
+const formatDate = (value: string) => formatWebsiteDate(value);
 const todayIso = () =>
   new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(
     new Date(),
@@ -654,6 +652,9 @@ export function CheckInView() {
 
 /** PAGE 03 — DRIFT RADAR (#/app/home/drift) */
 export function DriftView() {
+  const locale = useWebsiteLocale();
+  const recovery = usePatientData<{ plan: { expiresOn: string } | null }>(`${ENDPOINT}/recovery-plan`);
+  const approvedThrough = recovery.data?.plan?.expiresOn;
   const result = usePatientData<{
     readings: Array<{ day: string; systolic?: number; spo2?: number }>;
     baseline: number | null;
@@ -668,7 +669,18 @@ export function DriftView() {
       {({ readings, baseline, alert, urgent, status, recoveryHandoff }) => (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
           {/* Baseline / Alert Status Panel */}
-          <div className="lg:col-span-5">
+          <div className="lg:col-span-5 space-y-4">
+            {approvedThrough && (
+              <aside className="jvk-card p-4">
+                <h2 className="font-bold text-[#0E2420]">Clinician-approved home monitoring</h2>
+                <p className="text-sm text-[#435650]">
+                  <span>Monitoring approved through</span>{" "}
+                  <time dateTime={approvedThrough}>{new Intl.DateTimeFormat(locale, {
+                    dateStyle: "medium", timeZone: "Asia/Kolkata",
+                  }).format(new Date(approvedThrough))}</time>
+                </p>
+              </aside>
+            )}
             {urgent ? (
               <InlineBanner tone="critical" title="Urgent reading">
                 Seek immediate in-person care.
@@ -830,6 +842,12 @@ type Prescription = {
 
 /** PAGE 04 — MEDICINES & REFILL (#/app/home/refill & #/app/home/prescriptions) */
 export function MedicinesView({ view }: { view: "refill" | "prescriptions" }) {
+  const locale = useWebsiteLocale();
+  const recovery = usePatientData<{ locale: string; explanations: { lineId: string; explanation: string }[] }>(
+    `${ENDPOINT}/recovery-explanations?locale=${locale}`,
+  );
+  const explanations = recovery.data?.locale === locale ? new Map(recovery.data.explanations.map(({ lineId, explanation }) =>
+    [lineId, explanation])) : null;
   const [revision, setRevision] = useState(0);
   const action = useViewAction();
   const result = usePatientData<{ prescriptions: Prescription[] }>(`${ENDPOINT}/prescriptions`, revision);
@@ -940,7 +958,7 @@ export function MedicinesView({ view }: { view: "refill" | "prescriptions" }) {
                             <span className="inline-flex size-9 items-center justify-center rounded-xl bg-[#E5F3EA] text-[#047C61]">
                               <Pill aria-hidden="true" className="size-4" />
                             </span>
-                            <h3 className="text-base font-bold text-[#0E2420]">
+                            <h3 data-no-translate className="text-base font-bold text-[#0E2420]">
                               {rx.medicine}
                             </h3>
                           </div>
@@ -959,16 +977,23 @@ export function MedicinesView({ view }: { view: "refill" | "prescriptions" }) {
                           {formatDate(rx.course_end)}
                         </p>
                         {rx.directions && (
-                          <p className="rounded-xl bg-[#F7F4EC] px-3 py-2 text-xs sm:text-sm text-[#435650]">
-                            {rx.directions}
-                          </p>
+                          <div className="rounded-xl bg-[#F7F4EC] px-3 py-2 text-xs sm:text-sm text-[#435650]">
+                            <p className="font-semibold">Original signed instructions</p>
+                            <p data-no-translate className="whitespace-pre-wrap">{rx.directions}</p>
+                          </div>
+                        )}
+                        {explanations?.has(rx.lineId) && (
+                          <div className="rounded-xl bg-[#EDF7F2] px-3 py-2 text-sm">
+                            <p className="font-semibold">Clinician-reviewed synthetic explanation</p>
+                            <p lang={locale} data-no-translate className="whitespace-pre-wrap">{explanations.get(rx.lineId)}</p>
+                          </div>
                         )}
                         {view === "refill" && (
                           <div className="space-y-2">
                             {rx.refillStatus && (
                               <p className="text-xs font-semibold text-[#0E2420]">
                                 {rx.refillStatus === "held" && rx.refillHeldUntil
-                                  ? `Stock held until ${new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" }).format(new Date(rx.refillHeldUntil))} IST`
+                                  ? `Stock held until ${formatWebsiteDateTime(rx.refillHeldUntil, undefined, locale)} IST`
                                   : rx.refillStatus === "requested" ? "Awaiting pharmacy review" : "Request closed"}
                               </p>
                             )}

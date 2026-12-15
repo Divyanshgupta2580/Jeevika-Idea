@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import jsQR from "jsqr";
 import { demoPassword } from "../../backend/local/seed";
 import { loginResponseSchema } from "../../packages/shared/integration";
 
@@ -242,6 +243,27 @@ test("signs an OPD note and prescription, then completes the authorized POS hand
     .getByText("Synthetic OPD Handoff", { exact: true })
     .first()
     .click();
+  await page.getByText("Clinical translation", { exact: true }).click();
+  await page.getByRole("button", { name: "Translate intake symptoms" }).click();
+  await expect(
+    page.getByText("परीक्षण के लिए नियमित मुलाक़ात", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page
+      .locator("p[data-no-translate]")
+      .filter({ hasText: "Synthetic routine visit" }),
+  ).toHaveText("Synthetic routine visit");
+  await page.getByRole("button", { name: "Record clinician review" }).click();
+  await expect(page.getByText("Clinician review recorded.")).toBeVisible();
+  await page
+    .getByRole("button", { name: "Prepare mock AI SOAP draft" })
+    .click();
+  await expect(page.getByLabel("SOAP note", { exact: true })).toHaveValue(
+    "Subjective: Synthetic routine visit\nObjective: Not documented in the intake source.\nAssessment: Requires clinician assessment.\nPlan: Requires clinician documentation.",
+  );
+  await expect(
+    page.getByRole("button", { name: "Sign and save SOAP" }),
+  ).toBeDisabled();
   await page
     .getByRole("button", { name: /Ambient Scribe \(Doctor Mic\)/ })
     .click();
@@ -279,9 +301,23 @@ test("signs an OPD note and prescription, then completes the authorized POS hand
     .fill("Synthetic reference, revision 1");
   await page.getByLabel("Measured pulse (bpm)").fill("78");
   await page.getByLabel("Clinician sign-off for SOAP note").check();
+  const signedReview = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname.endsWith("/review"),
+  );
   await page.getByRole("button", { name: "Sign and save SOAP" }).click();
+  expect(await (await signedReview).json()).toMatchObject({
+    clinicalReview: {
+      intakeDraft: { provider: "mock", promptVersion: "draft-soap-v1" },
+    },
+  });
   await expect(
     page.getByText("Synthetic signed clinical note.", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Translate signed note" }).click();
+  await expect(
+    page.getByText("परीक्षण के लिए हस्ताक्षरित नैदानिक टिप्पणी।", { exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: /Open Prescriptions/ }).click();
   await page
@@ -437,7 +473,35 @@ test("signs an OPD note and prescription, then completes the authorized POS hand
   await expect(
     page.getByText("Prescription dispensed.", { exact: true }),
   ).toBeVisible();
+  const egress: string[] = [];
+  const origin = new URL(page.url()).origin;
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin) return route.continue();
+    egress.push(url.hostname);
+    return route.abort();
+  });
   await page.getByRole("button", { name: /Vernacular Guide/ }).click();
+  const qr = page.getByRole("img", { name: "Medication Schedule QR Code" });
+  await expect(qr).toHaveAttribute("src", /^data:image\/png;base64,/);
+  await expect
+    .poll(() => qr.evaluate((image: HTMLImageElement) => image.naturalWidth))
+    .toBe(90);
+  const pixels = await qr.evaluate((image: HTMLImageElement) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Canvas could not decode the medication QR");
+    context.drawImage(image, 0, 0);
+    return Array.from(
+      context.getImageData(0, 0, canvas.width, canvas.height).data,
+    );
+  });
+  expect(jsQR(new Uint8ClampedArray(pixels), 90, 90)?.data).toBe(
+    `${origin}/erp.html#/home/sign-in`,
+  );
+  expect(egress).toEqual([]);
   await expect(
     page.getByText("Synthetic directions.", { exact: true }).last(),
   ).toBeVisible();

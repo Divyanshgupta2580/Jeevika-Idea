@@ -4,6 +4,7 @@ import { HTTPException } from "hono/http-exception";
 import type { ZodType } from "zod";
 import type { Principal } from "../../packages/shared/integration";
 import type { IntegrationContext } from "./context";
+import { staffCredential } from "./staff-cookie";
 import { clinicalOriginAllowed, validateStaffSession } from "./staff-session";
 
 const bounded = bodyLimit({ maxSize: 32_000 });
@@ -11,9 +12,12 @@ const bounded = bodyLimit({ maxSize: 32_000 });
 export async function getStaffPrincipal(c: Context<IntegrationContext>) {
   const principal = c.get("principal");
   if (principal) return principal;
-  const auth = c.req.header("Authorization");
-  if (!c.env?.DB || !auth?.startsWith("Bearer ")) return null;
-  return (await validateStaffSession(c.env, auth.slice(7)))?.principal ?? null;
+  const credential = staffCredential(c);
+  if (!c.env?.DB || !credential) return null;
+  const validated = await validateStaffSession(c.env, credential.token);
+  if (!validated) return null;
+  c.set("staffSessionAuth", validated.sessionAuth);
+  return validated.principal;
 }
 
 export function staffAccess(

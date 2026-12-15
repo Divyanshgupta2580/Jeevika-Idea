@@ -1,3 +1,4 @@
+import { OpdClinicalTranslation } from "./OpdClinicalTranslation";
 import { SharedWellnessSummaries } from "./SharedWellnessSummaries";
 import { ContinuityApprovals } from "./ContinuityApprovals";
 import { useEffect, useMemo, useState } from "react";
@@ -23,7 +24,9 @@ import {
 } from "../../../../../packages/shared/operations";
 import type { AyushNote } from "../../../../../packages/shared/ayush";
 import { staffApi } from "@/lib/staffApi";
+import { formatWebsiteCurrencyPaise } from "@/lib/localeFormat";
 import { paiseToRupeesString } from "@/lib/utils";
+import { useWebsiteLocale } from "@/components/WebsiteLanguageSelect";
 import { SignPrescription } from "@/components/ClinicalPharmacy";
 import { PatientVernacularGuide } from "@/components/PatientVernacularGuide";
 import { checkHerbDrugInteractions } from "@/lib/herbDrugInteractions";
@@ -156,8 +159,10 @@ export function OpdPrescriptionsView() {
     ? priceLines.reduce((sum, line) => sum + (line.originalTotalPaise ?? 0), 0) : null;
   const finalTotal = hasComparablePrices
     ? priceLines.reduce((sum, line) => sum + (line.quotedTotalPaise ?? 0), 0) : null;
+  const locale = useWebsiteLocale();
   const savings = originalTotal !== null && finalTotal !== null ? Math.max(0, originalTotal - finalTotal) : null;
-  const price = (paise: number | null) => paise === null ? "Unavailable" : `₹${paiseToRupeesString(paise)}`;
+  const price = (paise: number | null) =>
+    paise === null ? "Unavailable" : locale === "en-IN" ? `₹${paiseToRupeesString(paise)}` : formatWebsiteCurrencyPaise(paise, locale);
 
   if (!activePatient) {
     return (
@@ -562,7 +567,7 @@ export function OpdPrescriptionsView() {
                     Pradhan Mantri Bhartiya Janaushadhi Pariyojana (PMBJP) Generic Substitution
                   </h4>
                   <p className="text-xs text-[#3F554D]">
-                    Clinician review required to verify generic substitution appropriateness (for example NTI drugs remain restricted on the pharmacy catalog).
+                    Only catalogue alternatives with a current verification record are offered for clinician approval.
                   </p>
                 </div>
               </div>
@@ -603,6 +608,18 @@ export function OpdPrescriptionsView() {
           </section>
         </div>
       </div>
+
+      {clinicalEncounterId && signedQuote && activePatient.consentActive && (
+        <OpdClinicalTranslation
+          key={`care-explanations:${clinicalEncounterId}`}
+          encounterId={clinicalEncounterId}
+          medicines={signedQuote.lines.map((line) => ({
+            id: line.finalSku.id,
+            brand: line.finalSku.brand,
+            hasVerifiedAlternative: Boolean(line.substitutionEvidenceId),
+          }))}
+        />
+      )}
 
       {/* Section D — Prescription Integrity, Vernacular Guide & Sign for Pharmacy */}
       <section aria-label="Prescription completion" className="jvk-opd-card-sage p-5 sm:p-6 space-y-4">

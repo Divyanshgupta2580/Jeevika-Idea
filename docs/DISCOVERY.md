@@ -107,7 +107,7 @@ availability still require credentials and runtime tests.
   both generation and embedding providers to be local, and telemetry disabled.
   Current local stores include SQLite metadata, LanceDB vectors and Ladybug
   graphs; older references use Kuzu. Never assume Python runs inside Expo.
-  The optional runner uses the installed local Aya model and Ollama nomic
+  The retired runner used the installed local Aya model and Ollama nomic
   embeddings. Working-set memory and actual extraction/recall evidence are
   recorded separately; no universal minimum-RAM claim is made.
   [Local setup](https://docs.cognee.ai/guides/local-setup),

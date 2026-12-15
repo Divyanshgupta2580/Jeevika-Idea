@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { staffApi, useStaffData } from '@/lib/staffApi';
 import { paiseToRupeesString, rupeesToPaise } from '@/lib/utils';
+import { formatWebsiteCurrencyPaise, formatWebsiteDate } from '@/lib/localeFormat';
+import { useWebsiteLocale } from '@/components/WebsiteLanguageSelect';
 import { 
     Loader2, 
     TrendingDown, 
@@ -32,6 +34,11 @@ interface Expense {
 }
 
 export function ExpensesDashboard() {
+    const locale = useWebsiteLocale();
+    const money = (paise: number) =>
+        locale === 'en-IN' ? `₹${paiseToRupeesString(paise)}` : formatWebsiteCurrencyPaise(paise, locale);
+    const shortDate = (value: string) =>
+        locale === 'en-IN' ? new Date(value).toLocaleDateString() : formatWebsiteDate(value, undefined, locale);
     const { data: directory } = useStaffData<{ clinics: { id: string; name: string }[] }>('/clinical/command/clinics');
     const clinics = directory?.clinics ?? [];
     const { toast } = useToast();
@@ -290,7 +297,7 @@ export function ExpensesDashboard() {
                     <div>
                         <p className="text-xs font-semibold text-[#556C63] uppercase tracking-wider">Total Expenses</p>
                         <div className="mt-1 text-2xl sm:text-3xl font-bold text-[#0E2420] tabular-nums">
-                            ₹{paiseToRupeesString(totalStats.total)}
+                            {money(totalStats.total)}
                         </div>
                         <p className="text-xs text-[#6A8178] mt-1 font-medium">Aggregate of all categories</p>
                     </div>
@@ -303,7 +310,7 @@ export function ExpensesDashboard() {
                     <div>
                         <p className="text-xs font-semibold text-[#556C63] uppercase tracking-wider">Recurring Bills</p>
                         <div className="mt-1 text-2xl sm:text-3xl font-bold text-[#0E2420] tabular-nums">
-                            ₹{paiseToRupeesString(totalStats.recurring)}
+                            {money(totalStats.recurring)}
                         </div>
                         <p className="text-xs text-[#1D6FA5] mt-1 font-medium">Maintenance & Utilities</p>
                     </div>
@@ -316,7 +323,7 @@ export function ExpensesDashboard() {
                     <div>
                         <p className="text-xs font-semibold text-[#556C63] uppercase tracking-wider">One-Time Costs</p>
                         <div className="mt-1 text-2xl sm:text-3xl font-bold text-[#0E2420] tabular-nums">
-                            ₹{paiseToRupeesString(totalStats.oneTime)}
+                            {money(totalStats.oneTime)}
                         </div>
                         <p className="text-xs text-[#6D28D9] mt-1 font-medium">Asset purchases & repairs</p>
                     </div>
@@ -433,14 +440,23 @@ export function ExpensesDashboard() {
                                 visibleExpenses.map((expense) => (
                                     <tr key={expense.id}>
                                         <td className="whitespace-nowrap text-[#3C544C]">
-                                            {new Date(expense.expense_date).toLocaleDateString()}
+                                            {shortDate(expense.expense_date)}
                                         </td>
                                         <td>
-                                            <div className="font-bold text-[#0E2420]">{expense.category}</div>
-                                            <div className="text-xs text-[#556C63] truncate max-w-[220px]">{expense.description}</div>
-                                            <div className="text-xs text-[#556C63]">{expense.journalId ? `Journal ${expense.journalId.slice(0, 8)}` : 'Historical expense · no journal'}</div>
+                                            <div className="flex items-center gap-x-1.5 max-w-[220px]">
+                                                <span data-no-translate className="font-bold text-[#0E2420] truncate">{expense.category}</span>
+                                                {expense.journalId && (
+                                                    <span
+                                                        title={`Journal ${expense.journalId}`}
+                                                        className="text-[11px] font-normal text-[#556C63] shrink-0"
+                                                    >
+                                                        · Journal {expense.journalId.slice(0, 4)}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <div data-no-translate className="text-xs text-[#556C63] truncate max-w-[220px]">{expense.description}</div>
                                         </td>
-                                        <td className="text-[#3C544C]">
+                                        <td data-no-translate className="text-[#3C544C]">
                                             {clinics.find(c => c.id === expense.clinic_id)?.name || 'Global'}
                                         </td>
                                         <td>
@@ -453,10 +469,10 @@ export function ExpensesDashboard() {
                                             </span>
                                         </td>
                                         <td className="font-mono font-bold text-[#0E2420] tabular-nums">
-                                            ₹{paiseToRupeesString(expense.amount_paise)}
+                                            {money(expense.amount_paise)}
                                             {expense.tax_paise > 0 && (
                                                 <div className="text-xs font-sans font-normal text-[#556C63] mt-0.5">
-                                                    incl. ₹{paiseToRupeesString(expense.tax_paise)} ({paiseToRupeesString(expense.tax_bps)}%) tax
+                                                    incl. {money(expense.tax_paise)} ({paiseToRupeesString(expense.tax_bps)}%) tax
                                                 </div>
                                             )}
                                         </td>
@@ -486,7 +502,7 @@ export function ExpensesDashboard() {
                 <DialogContent className="sm:max-w-[450px] bg-[#FFFDF8]">
                     <DialogHeader><DialogTitle className="jvk-admin-serif">Record expense occurrence</DialogTitle></DialogHeader>
                     <form onSubmit={recordOccurrence} className="space-y-4">
-                        <p className="text-sm text-[#556C63]">{repeatExpense?.category} · ₹{paiseToRupeesString(repeatExpense?.amount_paise ?? 0)}</p>
+                        <p className="text-sm text-[#556C63]">{repeatExpense?.category} · {formatWebsiteCurrencyPaise(repeatExpense?.amount_paise ?? 0, locale)}</p>
                         <label className="block text-sm font-medium text-[#2A423A]">
                             Occurrence date
                             <input type="date" name="date" required className="mt-1 w-full px-3 py-2 bg-white border border-[#CEDAD3] rounded-lg" />

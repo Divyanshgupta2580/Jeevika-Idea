@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
-import { CLOUDFLARE_API_BASE } from "./api";
+import { CLOUDFLARE_API_BASE, staffCookieSession } from "./api";
 import { authService } from "./authService";
+
+export class StaffApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
 
 export async function staffApi<T>(
   path: string,
@@ -10,15 +16,18 @@ export async function staffApi<T>(
   options.signal?.throwIfAborted();
   if (!session) throw new Error("Sign in again to continue.");
   const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${session.access_token}`);
+  headers.delete("Authorization");
+  if (session.access_token) headers.set("Authorization", `Bearer ${session.access_token}`);
+  if (staffCookieSession) headers.set("X-Jeevika-Session", "cookie");
   if (options.body) headers.set("Content-Type", "application/json");
   const response = await fetch(`${CLOUDFLARE_API_BASE}${path}`, {
     ...options,
+    ...(staffCookieSession ? { credentials: "same-origin" as const } : {}),
     headers,
     cache: "no-store",
   });
   if (!response.ok) {
-    if (response.status === 401) authService.invalidateSession(session.access_token);
+    if (response.status === 401) authService.invalidateSession(session.key);
     const message =
       response.status === 403
         ? "You do not have access to this operation."
@@ -31,17 +40,18 @@ export async function staffApi<T>(
               : response.status === 401
                 ? "Sign in again to continue."
                 : "The service is unavailable. Try again.";
-    throw new Error(message);
+    throw new StaffApiError(message, response.status);
   }
   return response.json() as Promise<T>;
 }
 
 export function useStaffData<T>(
-  path: string,
+  path: string | null,
   revision = 0,
 ): { data?: T; error?: string } {
   const [result, setResult] = useState<{ path: string; revision: number; data?: T; error?: string }>();
   useEffect(() => {
+    if (!path) return;
     const controller = new AbortController();
     staffApi<T>(path, { signal: controller.signal }).then(
       (data) => {

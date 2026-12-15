@@ -54,7 +54,85 @@ it("projects one exact posted fulfillment for a fresh patient session and withdr
   const visit = await r06ReviewedVisit(request, doctor);
   await r06Stock(request, admin, cashier);
   const { rx, sale } = await r06Dispense(request, doctor, cashier, visit.id);
+  const explain = () =>
+    request("/prune/clinical/explain-recovery", {
+      token: doctor,
+      method: "POST",
+      body: {
+        encounterId: visit.id,
+        skuId: r06Sku.id,
+        targetLanguage: "hi-IN",
+      },
+      bindings: {
+        PRUNE_CLINICAL_FIXTURE: {
+          async fetch(request: Request) {
+            const payload = (await request.json()) as {
+              model: string;
+              max_tokens: number;
+              reasoning_effort: string;
+            };
+            expect(payload.model).toBe("gemini/gemini-3.5-flash-lite");
+            expect(payload.max_tokens).toBe(512);
+            expect(payload.reasoning_effort).toBe("minimal");
+            return Response.json({
+              model: "gemini/gemini-3.5-flash-lite",
+              choices: [
+                {
+                  message: { content: '{"translation":"परीक्षण के निर्देश"}' },
+                  finish_reason: "stop",
+                },
+              ],
+            });
+          },
+        },
+      },
+    });
+  expect((await explain()).status).toBe(404);
+  expect(
+    (
+      await write(
+        `/clinical/recovery/${visit.id}`,
+        {
+          expiresOn: "2099-10-01",
+          criterion: "sustained-systolic-v1",
+        },
+        doctor,
+      )
+    ).status,
+  ).toBe(201);
+  const explanation = await explain();
+  expect(explanation.status).toBe(200);
+  const rendered =
+    (await explanation.json()) as import("../packages/shared/prune-clinical").ClinicalTranslation;
+  expect(rendered).toMatchObject({
+    original: "Synthetic directions",
+    translation: "परीक्षण के निर्देश",
+    reviewStatus: "pending",
+  });
   const patient = (await r06Patient(request, "home")).token;
+  const patientExplanations = (token: string) =>
+    read(`${r06Home}/recovery-explanations?locale=hi-IN`, token);
+  const publish = (translation: string) =>
+    write(
+      "/prune/clinical/publish-recovery",
+      {
+        encounterId: visit.id,
+        skuId: r06Sku.id,
+        translation,
+        receipt: rendered.receipt,
+        targetLanguage: "hi-IN",
+      },
+      doctor,
+    );
+  expect(await (await patientExplanations(patient)).json()).toMatchObject({
+    explanations: [],
+  });
+  expect((await publish("Altered explanation")).status).toBe(403);
+  expect((await publish(rendered.translation)).status).toBe(200);
+  expect((await publish(rendered.translation)).status).toBe(409);
+  expect(await (await patientExplanations(patient)).json()).toMatchObject({
+    explanations: [{ explanation: rendered.translation }],
+  });
   const events = async (token: string) =>
     (
       (await (await read(`${r06Home}/thread`, token)).json()) as {
@@ -89,6 +167,10 @@ it("projects one exact posted fulfillment for a fresh patient session and withdr
   expect(
     (await write(`/encounters/${visit.id}/revoke/pharmacy`, {}, doctor)).status,
   ).toBe(200);
+  expect((await explain()).status).toBe(404);
+  expect(await (await patientExplanations(patient)).json()).toMatchObject({
+    explanations: [],
+  });
   expect(
     (await events(patient)).some(
       (event) => event.title === "Medicine dispensed",

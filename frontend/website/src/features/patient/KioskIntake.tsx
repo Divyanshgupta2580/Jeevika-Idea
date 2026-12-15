@@ -1,4 +1,3 @@
-import jeevikaLogo from "@/assets/jeevika-logo-480.webp";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { z } from "zod";
@@ -380,7 +379,7 @@ export function KioskIntake() {
           className="jvk-kiosk-header-logo inline-flex shrink-0 items-center rounded-xl py-1 transition-transform hover:scale-[1.01]"
         >
           <img
-            src={jeevikaLogo}
+            src="/assets/logo-jeevika.png"
             alt="JEEVIKA"
             width={140}
             height={47}
@@ -470,7 +469,7 @@ export function KioskIntake() {
                       >
                         <KioskLanguageGlyph selected={selected} />
                         <span
-                          className={`min-w-0 flex-1 leading-snug ${
+                          className={`min-w-0 flex-1 text-[16px] leading-snug ${
                             selected ? "font-semibold text-white" : "font-medium text-[#132924]"
                           }`}
                         >

@@ -1,5 +1,8 @@
-import { useState } from "react";
-import { clinicalReviewDetailsSchema, type Encounter } from "../../../../../packages/shared/integration";
+import { useEffect, useRef, useState } from "react";
+import { clinicalSoapResult, type ClinicalSoap } from "../../../../../packages/shared/prune-clinical";
+import { OpdClinicalTranslation } from "./OpdClinicalTranslation";
+import { prepareIntakeSoap } from "../../../../../packages/shared/clinical-soap";
+import { clinicalReviewDetailsSchema, encounterSchema, type Encounter } from "../../../../../packages/shared/integration";
 import {
   Activity,
   AlertTriangle,
@@ -72,6 +75,16 @@ export function OpdConsultationView({
   const [clinicalError, setClinicalError] = useState("");
   const [editing, setEditing] = useState<{ encounterId: string; revision: number }>();
   const [draftFields, setDraftFields] = useState<{ encounterId: string; fields: ReviewFields }>();
+  const sourceRequest = useRef<AbortController | null>(null);
+  const mockReceipt = useRef<{ encounterId: string; receipt: ClinicalSoap["receipt"] } | null>(null);
+  const [readingSource, setReadingSource] = useState(false);
+  const [draftSource, setDraftSource] = useState<NonNullable<ReturnType<typeof prepareIntakeSoap>["subjective"]>["source"]>();
+  const [aiSoapMeta, setAiSoapMeta] = useState<ClinicalSoap["provenance"]>();
+  useEffect(() => {
+    setAiSoapMeta(undefined);
+    return () => sourceRequest.current?.abort();
+  }, [clinicalEncounterId]);
+
 
   if (!activePatient) {
     return (
@@ -142,11 +155,64 @@ export function OpdConsultationView({
         .join("; ")}`,
     ].join("\n");
 
+  const prepareDraft = async (useMockProvider = false) => {
+    if (!clinicalEncounterId || !activePatient.consentActive || sourceRequest.current || soapDraft !== null) return;
+    const controller = new AbortController();
+    sourceRequest.current = controller;
+    setReadingSource(true);
+    setClinicalError("");
+    try {
+      if (useMockProvider) {
+        const preview = clinicalSoapResult.parse(await staffApi<unknown>("/prune/clinical/draft-soap", {
+          method: "POST", body: JSON.stringify({ encounterId: clinicalEncounterId }), signal: controller.signal,
+        }));
+        if (controller.signal.aborted) return;
+        if (preview.subjective?.source.encounterId !== clinicalEncounterId) throw new Error("Draft source changed.");
+        mockReceipt.current = { encounterId: clinicalEncounterId, receipt: preview.receipt };
+        setAiSoapMeta(preview.provenance);
+        setDraftSource({ encounterId: clinicalEncounterId, field: "chiefComplaint", recordedAt: preview.subjective.source.version });
+        setSoapDraft([
+          `Subjective: ${preview.subjective?.text ?? "Not documented in the intake source."}`,
+          `Objective: ${preview.objective?.text ?? "Not documented in the intake source."}`,
+          `Assessment: ${preview.assessment?.text ?? "Requires clinician assessment."}`,
+          `Plan: ${preview.plan?.text ?? "Requires clinician documentation."}`,
+        ].join("\n"));
+        setSoapSignOff(false);
+        setSoapSaved(false);
+        return;
+      }
+      const response = await staffApi<unknown>(`/encounters/${encodeURIComponent(clinicalEncounterId)}`, { signal: controller.signal });
+      const encounter = encounterSchema.parse(response);
+      mockReceipt.current = null;
+      if (controller.signal.aborted) return;
+      if (encounter.id !== clinicalEncounterId || !encounter.consentActive || encounter.status !== "waiting")
+        throw new Error("The intake source is no longer available for drafting.");
+      const draft = prepareIntakeSoap(encounter);
+      setDraftSource(draft.subjective?.source);
+      setSoapDraft([
+        `Subjective: ${draft.subjective?.text ?? "Not documented in the intake source."}`,
+        "Objective: Not documented in the intake source.",
+        "Assessment: Requires clinician assessment.",
+        "Plan: Requires clinician documentation.",
+      ].join("\n"));
+      setSoapSignOff(false);
+      setSoapSaved(false);
+    } catch (error) {
+      if (!controller.signal.aborted)
+        setClinicalError(error instanceof Error ? error.message : "Could not load the intake source.");
+    } finally {
+      if (sourceRequest.current === controller) {
+        sourceRequest.current = null;
+        setReadingSource(false);
+      }
+    }
+  };
+
   const saveSoapNote = async () => {
     if (
       !clinicalEncounterId ||
       !activePatient.consentActive ||
-      soapPending ||
+      soapPending || !soapSignOff ||
       noteToSign.trim().length < 3 ||
       noteToSign.length > 4000
     ) {
@@ -174,7 +240,11 @@ export function OpdConsultationView({
       }
       const result = await staffApi<{ clinicalReview: Encounter["clinicalReview"] }>(`/encounters/${clinicalEncounterId}/review`, {
         method: "POST",
-        body: JSON.stringify({ note: noteToSign, expectedRevision: isEditing ? editing?.revision : undefined, details: details.data }),
+        body: JSON.stringify({
+          note: noteToSign, expectedRevision: isEditing ? editing?.revision : undefined, details: details.data,
+          mockSoapReceipt: !isEditing && mockReceipt.current?.encounterId === clinicalEncounterId
+            ? mockReceipt.current.receipt : undefined,
+        }),
       });
       setSoapSaved(true);
       markEncounterSoapSaved(clinicalEncounterId, noteToSign, result.clinicalReview);
@@ -320,10 +390,10 @@ export function OpdConsultationView({
             {activePatient.savedSoapNote && !isEditing ? (
               <div>
                 <h5 className="text-sm font-bold text-[#0E2420]">Signed SOAP note{savedReview ? ` · Revision ${savedReview.revision}` : ""}</h5>
-                <p className="mt-1 whitespace-pre-wrap break-words text-sm text-[#243B34]">
+                <p data-no-translate className="mt-1 whitespace-pre-wrap break-words text-sm text-[#243B34]">
                   {activePatient.savedSoapNote}
                 </p>
-                {savedReview?.history && <p className="mt-2 whitespace-pre-wrap text-sm">Reviewed history · {savedReview.history}</p>}
+                {savedReview?.history && <p className="mt-2 whitespace-pre-wrap text-sm">Reviewed history · <span data-no-translate>{savedReview.history}</span></p>}
                 {savedReview && activePatient.consentActive && clinicalEncounterId && (
                   <button type="button" className="jvk-opd-primary-btn mt-3 min-h-10 px-3 text-sm"
                     onClick={() => {
@@ -338,6 +408,27 @@ export function OpdConsultationView({
               </div>
             ) : clinicalEncounterId && activePatient.consentActive && activePatient.status !== "STAT_ALERT" ? (
               <>
+                {!isEditing && soapDraft === null && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void prepareDraft()}
+                      disabled={readingSource}
+                      className="jvk-opd-primary-btn min-h-10 px-3 text-sm disabled:opacity-50"
+                    >
+                      {readingSource ? "Loading intake source…" : "Prepare draft from intake"}
+                    </button>
+                    <button type="button" className="jvk-opd-primary-btn min-h-10 px-3 text-sm disabled:opacity-50"
+                      disabled={readingSource} onClick={() => void prepareDraft(true)}>Prepare mock AI SOAP draft</button>
+                  </div>
+                )}
+                {draftSource?.encounterId === clinicalEncounterId && soapDraft !== null && !isEditing && (
+                  <p className="text-xs text-[#586C64]">
+                    {aiSoapMeta
+                      ? `AI draft (${aiSoapMeta.provider} · ${aiSoapMeta.model} · ${aiSoapMeta.promptVersion}) — review, edit, and sign manually.`
+                      : "Source: recorded intake complaint. Review and complete each section before signing."}
+                  </p>
+                )}
                 <label htmlFor="clinical-soap-draft" className="block text-sm font-bold text-[#0E2420]">
                   SOAP note
                 </label>
@@ -346,6 +437,7 @@ export function OpdConsultationView({
                   className="w-full rounded-xl border border-[#CEDAD3] bg-[#FEFBF6] p-3 text-sm text-[#0E2420]"
                   value={noteToSign}
                   maxLength={4000}
+                  readOnly={readingSource}
                   rows={6}
                   onChange={(event) => {
                     setSoapDraft(event.target.value);
@@ -388,6 +480,7 @@ export function OpdConsultationView({
                   disabled={
                     !soapSignOff ||
                     soapPending ||
+                    readingSource ||
                     noteToSign.trim().length < 3 ||
                     noteToSign.length > 4000
                   }
@@ -413,6 +506,10 @@ export function OpdConsultationView({
               </p>
             )}
           </div>
+
+          {clinicalEncounterId && activePatient.consentActive && (
+            <OpdClinicalTranslation key={clinicalEncounterId} encounterId={clinicalEncounterId} hasSignedNote={Boolean(savedReview)} />
+          )}
 
           {/* S & O Cards */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

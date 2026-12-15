@@ -1,6 +1,8 @@
 import "package:flutter/material.dart";
 import "package:flutter_riverpod/flutter_riverpod.dart";
+import "package:google_fonts/google_fonts.dart";
 import "core/constants/app_strings.dart";
+import "core/localization/app_localizations.dart";
 import "core/services/medicine_reminder_service.dart";
 import "core/theme/app_theme.dart";
 import "core/router/app_router.dart";
@@ -8,8 +10,13 @@ import "core/app_session.dart";
 import "features/onboarding/presentation/providers/user_profile_provider.dart";
 import "package:shared_preferences/shared_preferences.dart";
 
+void configureAppFonts() {
+  GoogleFonts.config.allowRuntimeFetching = false;
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  configureAppFonts();
   final preferences = await SharedPreferences.getInstance();
   AppSession.onboardingComplete = preferences.getBool(AppSession.onboardingKey) ?? true;
   try {
@@ -25,6 +32,7 @@ class JeevikaApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(appLocaleProvider);
     final userProfile = ref.watch(userProfileProvider).profile;
     final themeMode = userProfile.themeMode == "dark"
         ? ThemeMode.dark

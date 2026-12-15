@@ -1,5 +1,9 @@
 import { z } from "zod";
 import { patientSchema, sentinelInputSchema } from "./contracts";
+import {
+  approvedPruneModelSchema,
+  clinicalDraftReceipt,
+} from "./prune-clinical";
 import { principalRoles } from "./roles";
 
 export const roleSchema = z.enum(principalRoles);
@@ -21,6 +25,19 @@ export const loginResponseSchema = z.object({
   token: z.string(),
   expiresAt: z.iso.datetime(),
   principal: principalSchema,
+});
+export const staffCookieResponseSchema = loginResponseSchema
+  .omit({ token: true })
+  .strict();
+export const mfaChallengeResponseSchema = z.strictObject({
+  mfaRequired: z.literal(true),
+  challengeId: z.uuid(),
+  methods: z.array(z.enum(["totp", "recovery", "webauthn"])).min(1),
+  expiresAt: z.iso.datetime(),
+});
+export const staffCookieMarkerSchema = z.strictObject({
+  key: z.uuid(),
+  expiresAt: z.iso.datetime(),
 });
 export const intakeSchema = z
   .object({
@@ -77,6 +94,17 @@ export const clinicalReviewDetailsSchema = z.strictObject({
     .max(30)
     .optional(),
 });
+export const signedReviewDetailsSchema = clinicalReviewDetailsSchema.extend({
+  intakeDraft: z
+    .strictObject({
+      id: z.uuid(),
+      provider: z.enum(["mock", "prune"]),
+      model: approvedPruneModelSchema,
+      promptVersion: z.literal("draft-soap-v1"),
+      sourceVersion: z.iso.datetime(),
+    })
+    .optional(),
+});
 export const encounterSchema = z.object({
   id: z.string(),
   patientId: z.string(),
@@ -92,7 +120,7 @@ export const encounterSchema = z.object({
   reviewedBy: z.string().nullable(),
   reviewedAt: z.iso.datetime().nullable(),
   reviewNote: z.string().nullable(),
-  clinicalReview: clinicalReviewDetailsSchema
+  clinicalReview: signedReviewDetailsSchema
     .extend({ revision: z.number().int().positive() })
     .optional(),
   consentActive: z.boolean(),
@@ -110,6 +138,7 @@ export const reviewSchema = z
     note: z.string().trim().min(3).max(4000),
     expectedRevision: z.number().int().positive().optional(),
     details: clinicalReviewDetailsSchema.optional(),
+    mockSoapReceipt: clinicalDraftReceipt.optional(),
   })
   .strict();
 export const capabilitySchema = z.object({
@@ -117,7 +146,7 @@ export const capabilitySchema = z.object({
   persistentStorage: z.literal(true),
   intake: z.literal(true),
   clinicianQueue: z.literal(true),
-  dispensing: z.literal(false),
+  dispensing: z.boolean(),
   externalClinicalAI: z.literal(false),
   liveUpstreams: z.literal(false),
 });

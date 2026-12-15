@@ -66,7 +66,7 @@ procurementHandoffs.post("/suppliers", managers, async (c) => {
   const id = crypto.randomUUID();
   const inserted = await tenantDb({ db: c.env.DB, orgId: p.orgId }).statement(
     `INSERT INTO procurement_suppliers(org_id,clinic_id,id,name,approved_by,created_at)
-     VALUES(:org,?,?,?,?,?) ON CONFLICT(org_id,clinic_id,name) DO NOTHING RETURNING id`,
+     VALUES(:org,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id`,
     p.clinicId, id, name, p.userId, new Date().toISOString(),
   ).first();
   if (!inserted) throw new HTTPException(409, { message: "A supplier with that name already exists" });

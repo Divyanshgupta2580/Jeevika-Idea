@@ -18,7 +18,20 @@ npm run build:worker
 The Worker build is a Wrangler dry run. For a separate local Workerd and D1
 fixture, use `npm run integration:worker:migrate` and then
 `npm run integration:worker:dev`. The Node integration server uses its own
-SQLite adapter. Use synthetic records for either test environment.
+SQLite adapter. Use synthetic records for either test environment. The build-only
+CI runs the Golden Journey and a consolidated Worker asset check with ephemeral D1,
+including same-origin staff cookie issuance, cross-origin rejection and logout.
+`STAFF_COOKIE_AUTH=true` requires the exact HTTPS `PUBLIC_ORIGIN`. For the
+consolidated Worker, build the ERP with `VITE_API_URL=/api/v1` and
+`VITE_STAFF_COOKIE_AUTH=true`. The ERP and its CBC workspace then share the
+same HttpOnly staff session. A stored browser marker is used for reload and
+cross-tab coordination. The server verifies the cookie on protected calls
+and checks the exact HTTPS origin on WebSocket upgrades. Enable both flags
+only after confirming the deployed origin in isolated staging. Legacy
+bearer and native clients retain their existing protocols. For the patient
+portal, enable `PATIENT_COOKIE_AUTH=true` on the same Worker and build with
+`VITE_PATIENT_COOKIE_AUTH=true`. Patient and staff cookies are separate.
+Keep both patient flags disabled until the stable HTTPS origin is verified.
 
 ## Environment boundaries and promotion
 
@@ -45,6 +58,10 @@ compatible additive migrations first, then verify the Worker before promoting
 the frontend. Preserve the previous build references. Roll back the application
 only while it is compatible with the installed schema. Verify the public health
 check and approved workflows after promotion.
+
+The PRUNE provider probe is disabled by default. Enable `PRUNE_SANDBOX_ENABLED`
+only in isolated synthetic staging after verifying revocation of historical keys
+and configuring a replacement through secret bindings. MARITIME runs as a simulation.
 
 API responses include `Server-Timing` for handler duration. Prune reports
 cache hits, joins, attempts, timeouts and failures in tenant-scoped telemetry.
@@ -146,3 +163,213 @@ signing configuration, suitable only for internal demos. Production signing,
 iOS distribution and real-device health/notification validation are pending.
 
 For local native builds only, `-Pdhaaga.ndkVersion=28.2.13676358` can select the already-installed NDK while preserving Expo's default. This override remains experimental until the APK build completes. The Android workflow generates an internal-demo signing key when absent; production signing must be configured separately.
+
+## SheetJS replacement and dependency scanner resolution
+
+Resolved on `2026-12-07` before the `2027-01-04` disposition expiry: removed the external CDN `xlsx@0.20.3` dependency from `frontend/website/package.json` and `frontend/website/package-lock.json`, replacing it with pure TypeScript bounded OOXML/CSV parsing and export backed by `fflate` in `frontend/website/src/lib/spreadsheet.ts`.
+
+The CI `osv-scanner` gate and `scripts/verify-security-findings.mjs` remain active across all lockfiles and now verify `0` OSV findings without relying on time-limited advisory dispositions.
+
+## Historical secret scan dispositions
+
+Gitleaks scans all fetched Git history. CI accepts only the reviewed finding
+fingerprints in `.github/historical-gitleaks-dispositions.json`, keyed by a
+digest of the commit, file, rule, line and column bounds, and scanner
+fingerprint. The review covered expired synthetic JWTs, non-secret display
+placeholders, and credentials the repository owner confirmed as revoked or
+retired. Review the dispositions again by 2027-01-04. Actions retains the
+original redacted Gitleaks JSON and scanner exit code. Changes to the reviewed
+findings, scanner errors, and expired dispositions fail CI.
+
+## PRUNE Gemini gateway and fixed interface translation review
+
+`POST /api/v1/prune/gateway/translate-copy` accepts a fixed copy key and one
+of the configured Hindi, Punjabi, Tamil, or Telugu targets. Platform admins
+receive draft text for review. The website continues to serve checked-in
+dictionaries. This route has no clinical inputs or patient data.
+
+All PRUNE upstream calls target `https://api.withprune.com/v1/chat/completions`
+with `redirect: "manual"`, `stream: false`, `reasoning_effort: "minimal"` for
+Gemini 3.5 Flash-Lite (`"none"` for Gemini 2.5 Flash-Lite fallback), and
+bounded output token caps (`128` for fixed-copy/gateway checks, `256` for
+verified medicine explanations, `512` for patient symptom translations and
+recovery explanations, and `1024` for clinical-note translations and SOAP
+drafts). Truncated completions (`finish_reason: "length"` or
+`"content_filter"`) and unapproved model identifiers are rejected fail-closed.
+
+Approved model allowlist:
+- Primary default: `gemini/gemini-3.5-flash-lite` (or `gemini-3.5-flash-lite`).
+- Free-tier fallback candidate (if 3.5 is unavailable or billed): `gemini/gemini-2.5-flash-lite` (or `gemini-2.5-flash-lite`).
+
+All upstream routes default to unavailable (`503`) with `PRUNE_SANDBOX_ENABLED`
+set to `"false"` in `wrangler.jsonc`. In an isolated synthetic staging Worker
+(`ENVIRONMENT=staging`, `DEMO_MODE=true`), activation additionally requires an
+encrypted `PRUNE_API_KEY` Secret (never a plaintext variable),
+`PRUNE_BASE_URL=https://api.withprune.com/v1`, an allowlisted `PRUNE_MODEL`,
+`PRUNE_COPY_DAILY_LIMIT` between 1 and 20, and owner verification of PRUNE
+Vault model availability, free-tier quota, and Shield spend caps. Note that
+the current Cloudflare `PRUNE_*` bindings sit on `jeevika-api` while no
+separate synthetic staging Worker or D1 database exists yet; keep
+`PRUNE_SANDBOX_ENABLED` disabled until an isolated staging Worker is provisioned.
+
+## Isolated synthetic Worker rehearsal
+
+Migration `0025_verified_medicine_substitutions.sql` adds catalogue evidence
+records tied to the exact original and substitute SKUs in one organization.
+Existing signed prescriptions and their stock allocations remain intact.
+Apply the migration before starting this Worker. The catalogue exposes an
+alternative for review only when its verified record is current. A clinician
+still reviews and signs the exact SKU. Revocation prevents new approvals,
+while existing signed records preserve their original provenance. There are
+no approved real-world substitution records bundled in this release.
+
+Before running any hosted command, record the account owner’s verification of
+free-plan eligibility, billing limits, branch routing and the staging
+configuration. Use a dedicated Worker named `jeevika-synthetic-*` with a
+matching HTTPS `workers.dev` hostname, its own D1 and optional CBC bucket,
+and no production data, routes, service bindings, queue consumers, or provider
+secrets. Keep the PRUNE sandbox flag absent for the core release. Run the
+guard on the staging JSON inside `.local/` and verify the actual account and
+secret bindings in the Cloudflare dashboard.
+
+Run the following only from the exact reviewed SHA after the hosted gates
+are open. Use a populated disposable copy of the synthetic 0018 fixture.
+The approved staging config supplies the destination, so keep it separate
+from the production configuration.
+
+```sh
+set -eu
+STAGING_CONFIG=.local/wrangler.synthetic.json
+export STAGING_CONFIG
+node --import tsx scripts/prepare-integration-migrations.ts
+node --import tsx -e 'require("./scripts/local-worker-config.ts").assertSyntheticWorkerConfig(process.env.STAGING_CONFIG)'
+npx --no-install wrangler d1 time-travel info DB --config "$STAGING_CONFIG"
+npx --no-install wrangler d1 migrations list DB --remote --config "$STAGING_CONFIG"
+npx --no-install wrangler d1 migrations apply DB --remote --config "$STAGING_CONFIG"
+npx --no-install wrangler d1 migrations list DB --remote --config "$STAGING_CONFIG"
+VITE_API_URL=/api/v1 VITE_STAFF_COOKIE_AUTH=true VITE_PATIENT_COOKIE_AUTH=true npm run integration:build
+STAGING_REVISION=$(git rev-parse HEAD)
+npx --no-install wrangler deploy --config "$STAGING_CONFIG" --dry-run --outdir dist/synthetic-worker
+npx --no-install wrangler deploy --config "$STAGING_CONFIG" --define "JEEVIKA_BUILD_REVISION:\"$STAGING_REVISION\""
+```
+
+On a shared synthetic deployment, open `/erp.html#/login?org=<tenant-slug>` with
+the organization slug supplied by your administrator. The slug selects the
+authentication scope and the server verifies the account and role in that
+organization. A tenant-pinned build can use `VITE_STAFF_ORG_ID` instead. It
+rejects links for another tenant. Shared builds use the demo tenant when
+the link omits the slug.
+
+Confirm the prior deployment ID, current D1 ledger, public source revision,
+and frontend/Worker/schema identity. For the recovery drill, restore the
+pre-migration bookmark only against disposable synthetic D1, confirm schema,
+journal and stock counts, then reapply and verify migrations. Keep the live
+deployment enabled until the replacement passes. If a promoted build fails,
+use a previous compatible Worker version or deploy a verified forward fix.
+Do not restore shared data while writes are active. [Cloudflare D1 commands](https://developers.cloudflare.com/workers/wrangler/commands/d1/) · [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)
+
+Clinical PRUNE routes use an in-process mock on loopback in test mode. Live
+clinical requests require the controls above and
+`PRUNE_APPROVED_CLINICAL_PAYLOAD_SHA256` on an isolated synthetic staging Worker.
+Set it to the lowercase SHA-256 of one reviewed synthetic request's exact
+serialized provider payload. A different payload requires separate review and
+approval. Keep the provider disabled until the release prerequisites pass.
+
+The doctor workspace supports side-by-side symptom and note review, evidence-only
+SOAP drafts, and explanations of eligible signed recovery directions and
+catalogue substitutions. The Worker rechecks care consent and clinic scope
+before delivery.
+Migration 0026 stores approved recovery explanations separately from original
+directions. Only the reviewing clinician can publish an unmodified issued
+draft, and the synthetic patient portal checks current care, pharmacy and
+remote consent before reading it. Source notes and signed prescriptions stay intact.
+
+For staging staff MFA, provision a staging-only `AUTH_TOTP_ENCRYPTION_KEY`
+Worker Secret containing 32 random bytes encoded as unpadded base64url.
+When rotating the primary secret without interrupting enrolled staff, set
+`AUTH_TOTP_ENCRYPTION_KEY_PREVIOUS` to the retired key(s) (comma-separated
+32-byte base64url secrets); verified TOTP checks automatically re-seal older
+factors under the current primary key. Retain `AUTH_TOTP_ENCRYPTION_KEY_PREVIOUS`
+until all active factors have rotated or undergone supervised re-enrollment.
+Password hashing retains `100,000`-iteration PBKDF2-HMAC-SHA256 with per-account
+random 128-bit salts because Cloudflare Workers WebCrypto caps native PBKDF2
+iterations at `100,000` (while Argon2id/JS 600k exceeds the free Worker `10 ms` CPU
+limit), layered with DB rate-limiting, 12–128 character patient passwords, TOTP
+MFA, and WebAuthn passkeys. Synchronized passkeys (`BE`/`BS` flags and `signCount = 0`)
+are validated in W3C WebAuthn crypto paths locally; physical Apple iCloud Keychain /
+Google Password Manager verification stays deferred until hosted HTTPS staging and
+real device checks.
+Use a verified HTTPS `PUBLIC_ORIGIN` and set `WEBAUTHN_RP_ID` to its hostname.
+Verify staff enrollment, a second access method and account recovery before
+turning on `ENFORCE_PRIVILEGED_MFA` and `ENFORCE_STEP_UP`. Legacy plaintext
+TOTP enrollments require supervised re-enrollment. Preserve the encryption key
+with restricted recovery access because restoring the database alone cannot
+recover encrypted TOTP factors.
+
+For a newly provisioned clinic manager on synthetic staging, use a private terminal with Python 3 and curl.
+After confirming the manager's identity, the Hospital Admin runs
+`python3 scripts/staging-clinic-manager-mfa.py approve` and transfers the
+10-minute, single-use grant privately to that manager. Use the clinic code from
+HQ. The manager runs `python3 scripts/staging-clinic-manager-mfa.py enroll`,
+adds the locally generated key to their authenticator, and stores the recovery
+codes privately. Use `--org` if the synthetic organization is outside `demo`.
+The manager then signs in through the existing website with their password and
+a fresh authenticator code. The code used during activation has already been
+consumed. Approval requires a recent authenticator or verified passkey.
+
+On synthetic PostgreSQL staging, **Add New Hospital** provisions a fresh
+organization and its initial Hospital Admin in one transaction. Use a
+`demo.test` address and a temporary password of at least 12 characters.
+The form downloads a single-use activation grant. Give the grant privately to
+the verified administrator and deliver the temporary password separately.
+The administrator runs
+`python3 scripts/staging-clinic-manager-mfa.py enroll --hospital --org <slug>`
+within ten minutes, then signs in through the existing site using the
+organization-specific URL printed by the helper.
+
+If that grant is lost or expires before enrollment, a Super Admin can run
+`python3 scripts/staging-clinic-manager-mfa.py reissue` in a private terminal.
+After authenticator verification, enter the hospital slug and original admin email.
+The replacement expires in ten minutes, immediately supersedes the prior grant,
+and leaves the original password in place. Share it privately with the verified
+administrator. The signed audit records the reissue. An activated administrator
+uses the existing recovery process.
+
+Migration 0033 requires a separate 32-byte random platform operation key in
+lowercase hex. Supply it privately to the migration owner process as
+`JEEVIKA_PLATFORM_OPERATION_KEY` and configure the same value as the encrypted
+`PLATFORM_OPERATION_KEY` binding on the corresponding synthetic Worker version
+before promoting that version. Use a distinct key for a separately managed
+environment. Coordinate the migration and Worker change during a staging
+maintenance window. Provisioning and reissue fail closed if their signing
+configuration differs. Avoid applying this migration to a database still serving
+an older Worker without a planned maintenance window.
+
+The Worker resolves Super Admin authority from the deployment grant and verifies
+recent MFA before signing the exact operation, including the current session digest,
+target, timestamp and intended write. PostgreSQL verifies the signature with an
+owner-protected key and rechecks the live session and target. The database runtime
+has no signing-key access. The signature and intermediate fields are cleared before
+the audit event is signed. This boundary relies on the Worker and migration owner
+keeping their keys private.
+
+Run `bash scripts/verify-postgres-staging.sh --platform-mfa` with PostgreSQL 16
+or newer on `PATH`. The script generates an empty synthetic SQLite fixture and
+uses a disposable PostgreSQL cluster on a local Unix socket.
+
+Super Admin audit refresh verifies the tenant's HMAC-SHA-256 chain. The
+PostgreSQL migration starts signing new activity, stock transfers and
+organization receipts. Verification reports older unsigned records separately.
+On-screen audit and CSV export share the last-24-hours window and 100-record cap.
+
+### Translation coverage
+
+| Surface | Current fixed-copy coverage | Open work |
+| --- | --- | --- |
+| Website catalogue | 2,029 registered keys each in English, Hindi, Punjabi and Tamil | Unregistered strings still need a route-by-route review |
+| Website Telugu | 29 registered keys across sign-in, navigation, patient care and clinician workflows | 2,000 catalogue keys fall back to English |
+| Flutter | Shared validated language choices in intake and onboarding, with five localized intake titles | Other screens and formatting require a separate localization pass |
+
+Run `node --import tsx -e 'console.log(require("./packages/i18n/website.ts").websiteCopyCoverage())'`
+for the exact missing registered keys. The catalogue excludes clinical records
+and signed medicine instructions.

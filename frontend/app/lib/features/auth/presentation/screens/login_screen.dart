@@ -2,6 +2,7 @@ import "package:flutter/material.dart";
 import "package:flutter_riverpod/flutter_riverpod.dart";
 import "package:go_router/go_router.dart";
 import "../../../../core/constants/app_colors.dart";
+import "../../../../core/localization/app_localizations.dart";
 import "../../../../core/router/app_router.dart";
 import "../../../../core/constants/app_strings.dart";
 import "../providers/auth_provider.dart";
@@ -49,7 +50,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> with SingleTickerProv
       }
       if (!mounted) return;
       final isOnboarded = session?.onboardingComplete ?? false;
-      if (ref.read(authProvider).isAuthenticated) {
+      final current = ref.read(authProvider);
+      if (current.isAuthenticated && current.session?.token == session?.token) {
         context.go(afterPatientLogin(
           GoRouterState.of(context).uri,
           onboardingComplete: isOnboarded,
@@ -61,18 +63,21 @@ class _LoginScreenState extends ConsumerState<LoginScreen> with SingleTickerProv
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authProvider);
+    final l10n = ref.watch(appLocalizationsProvider);
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
       body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const SizedBox(height: 20),
-              // Brand Mark
-              Center(
+        child: Stack(
+          children: [
+            SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SizedBox(height: 20),
+                  // Brand Mark
+                  Center(
                 child: Container(
                   width: 72,
                   height: 72,
@@ -155,9 +160,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> with SingleTickerProv
                   unselectedLabelColor: const Color(0xFF64748B),
                   labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                   unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                  tabs: const [
-                    Tab(text: "Mobile Phone"),
-                    Tab(text: "Email / ABHA"),
+                  tabs: [
+                    Tab(text: l10n.t("Mobile Phone")),
+                    Tab(text: l10n.t("Email / ABHA")),
                   ],
                 ),
               ),
@@ -176,7 +181,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> with SingleTickerProv
                           controller: _phoneController,
                           keyboardType: TextInputType.phone,
                           decoration: InputDecoration(
-                            labelText: "Mobile Number",
+                            labelText: l10n.t("Mobile Number"),
                             prefixIcon: const Icon(Icons.phone_android_rounded, color: AppColors.primary),
                             filled: true,
                             fillColor: Colors.white,
@@ -190,7 +195,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> with SingleTickerProv
                           controller: _phonePasswordController,
                           obscureText: _obscurePassword,
                           decoration: InputDecoration(
-                            labelText: "Password / 6-digit PIN",
+                            labelText: l10n.t("Password / 6-digit PIN"),
                             prefixIcon: const Icon(Icons.lock_outline_rounded, color: AppColors.primary),
                             suffixIcon: IconButton(
                               icon: Icon(_obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined),
@@ -222,7 +227,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> with SingleTickerProv
                             ),
                             child: authState.isLoading
                                 ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                                : const Text("Sign In", style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                                : Text(l10n.t("Sign In"), style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
                           ),
                         ),
                       ],
@@ -235,7 +240,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> with SingleTickerProv
                           controller: _emailController,
                           keyboardType: TextInputType.emailAddress,
                           decoration: InputDecoration(
-                            labelText: "Email or ABHA Address",
+                            labelText: l10n.t("Email or ABHA Address"),
                             prefixIcon: const Icon(Icons.badge_outlined, color: AppColors.primary),
                             filled: true,
                             fillColor: Colors.white,
@@ -249,7 +254,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> with SingleTickerProv
                           controller: _emailPasswordController,
                           obscureText: _obscurePassword,
                           decoration: InputDecoration(
-                            labelText: "Password",
+                            labelText: l10n.t("Password"),
                             prefixIcon: const Icon(Icons.lock_outline_rounded, color: AppColors.primary),
                             suffixIcon: IconButton(
                               icon: Icon(_obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined),
@@ -281,7 +286,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> with SingleTickerProv
                             ),
                             child: authState.isLoading
                                 ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                                : const Text("Sign In with ABHA / Email", style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                                : Text(l10n.t("Sign In with ABHA / Email"), style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
                           ),
                         ),
                       ],
@@ -310,22 +315,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> with SingleTickerProv
                       child: const Icon(Icons.flash_on_rounded, color: AppColors.primary, size: 18),
                     ),
                     const SizedBox(width: 12),
-                    const Expanded(
+                    Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text("Instant Demo Patient", style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF0F172A))),
-                          Text("Ramesh Chandra · pat-048291", style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+                          Text(l10n.t("Instant Demo Patient"), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF0F172A))),
+                          const Text("Ramesh Chandra · pat-048291", style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
                         ],
                       ),
-                    ),
-                    TextButton(
-                      onPressed: () => _handleLogin(identifier: "pat-048291", password: "demo"),
-                      style: TextButton.styleFrom(
-                        foregroundColor: AppColors.primary,
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      child: const Text("Launch", style: TextStyle(fontWeight: FontWeight.w800)),
                     ),
                   ],
                 ),
@@ -337,15 +334,22 @@ class _LoginScreenState extends ConsumerState<LoginScreen> with SingleTickerProv
                 alignment: WrapAlignment.center,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  const Text("New to Jeevika? ", style: TextStyle(color: Color(0xFF64748B), fontSize: 14)),
+                  Text(l10n.t("New to Jeevika? "), style: const TextStyle(color: Color(0xFF64748B), fontSize: 14)),
                   TextButton(
                     onPressed: () => context.push("/signup"),
-                    child: const Text("Create Patient Account", style: TextStyle(color: AppColors.primary, fontWeight: FontWeight.w800, fontSize: 14)),
+                    child: Text(l10n.t("Create Patient Account"), style: const TextStyle(color: AppColors.primary, fontWeight: FontWeight.w800, fontSize: 14)),
                   ),
                 ],
               ),
             ],
           ),
+            ),
+            const Positioned(
+              top: 12,
+              right: 20,
+              child: AppLanguageButton(),
+            ),
+          ],
         ),
       ),
     );

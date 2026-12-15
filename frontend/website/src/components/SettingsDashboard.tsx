@@ -1,3 +1,4 @@
+import { StaffSessions } from '@/components/StaffSessions'
 import { useState } from 'react'
 import { useHospital } from '@/context/HospitalContext'
 import { CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -579,6 +580,8 @@ export function SettingsDashboard() {
 
                 </div>
             </Tabs>
+
+            <StaffSessions />
         </div>
     )
 }

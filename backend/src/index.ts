@@ -1,8 +1,12 @@
 import { clinicalSchemaTarget } from "../../packages/shared/clinical-migrations";
 import { apiAccess } from "./api-access";
 import { getStaffPrincipal } from "./staff-access";
+import { staffCookieOriginAllowed, staffCredential, writeStaffCookie } from "./staff-cookie";
 import { apiCompatibility, sourceRevision } from "../../packages/shared/release-revision";
 import { sandboxCredentials, sandboxOrg } from "./modules/billing/razorpay";
+import { deriveDeviceMetadata, PRIVILEGED_STAFF_ROLES } from "./auth-crypto";
+import { staffMfaRouter } from "./modules/staff-mfa";
+import { webAuthnRouter } from "./modules/webauthn";
 import { billingRouter } from "./modules/billing";
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
@@ -26,6 +30,8 @@ import { patientAuthRouter, patientProfileRouter } from "./modules/patient_auth/
 import { cbcRouter, clinicalAccessEnabled } from "./modules/cbc/routes";
 import { pruneCbcSources } from "./modules/cbc/maintenance";
 import { maritimeRouter } from "./modules/maritime";
+import { soapPharmacySnapshotSql, verifyMockSoapReceipt } from "./modules/prune/clinical";
+import { staffSessionRouter } from "./modules/staff-sessions";
 import { pruneRouter } from "./modules/prune";
 import { covexRouter } from "./modules/covexcode";
 import { procurementHandoffs } from "./modules/dispensing/procurement";
@@ -84,7 +90,13 @@ import { tenantDb as integrationTenantDb } from "./database";
 import { jsonBody } from "./http";
 import { authorizeDataSocket, dataProtocol, dataSocketPath, deliverDataSocketMessage } from "./data-socket";
 import { equalHash, newToken, passwordHash, tokenHash } from "./security";
-import { clinicalOriginAllowed, configuredBrowserOrigin, effectiveStaffRole, validateStaffSession } from "./staff-session";
+import {
+  clinicalOriginAllowed,
+  configuredBrowserOrigin,
+  effectiveStaffRole,
+  isPublicDocumentNavigation,
+  validateStaffSession,
+} from "./staff-session";
 
 // Export Durable Objects for Cloudflare runtime binding
 export { ClinicInventory } from "./do/ClinicInventory";
@@ -93,7 +105,8 @@ export { TriageSession } from "./do/TriageSession";
 export { OrgAudit } from "./do/OrgAudit";
 
 export type Env = {
-  DB: D1Database;
+  PLATFORM_STAGING_OPERATIONS?: true;
+  DB: IntegrationContext["Bindings"]["DB"];
   KV: KVNamespace;
   R2?: R2Bucket;
   CBC_DOCUMENTS?: R2Bucket;
@@ -107,15 +120,19 @@ export type Env = {
   ENVIRONMENT: string;
   DEMO_MODE?: string;
   PLATFORM_SUPER_ADMINS?: string;
+  PLATFORM_OPERATION_KEY?: string;
   ORGANIZATION_OWNERS?: string;
   PATIENT_SIGNUP_ORG?: string;
   PASSWORD_RECOVERY?: { fetch(request: Request): Promise<Response> };
   PUBLIC_ORIGIN?: string;
+  WEBAUTHN_RP_ID?: string;
+  WEBAUTHN_RP_NAME?: string;
+  ENFORCE_PRIVILEGED_MFA?: string;
+  ENFORCE_STEP_UP?: string;
   API_VERSION: string;
   CF_VERSION_METADATA?: { id: string };
   SARVAM_API_KEY?: string;
   SARVAM_SPEECH_ENABLED?: string;
-  GEMINI_API_KEY?: string;
   GROQ_API_KEY?: string;
   ASSETS?: { fetch: (req: Request) => Promise<Response> };
 };
@@ -318,6 +335,14 @@ export const ALLOWED_ORIGINS = new Set([
   "https://jeevika-beta.vercel.app",
 ]);
 
+async function serveBoundAsset(request: Request, assets: IntegrationContext["Bindings"]["ASSETS"]): Promise<Response> {
+  if (!assets) return Response.json({ error: { message: "Website assets not built" } }, { status: 404 });
+  const asset = await assets.fetch(request);
+  // Service-binding responses may have immutable headers. The Worker still
+  // applies its security policy before returning the asset to the browser.
+  return new Response(asset.body, asset);
+}
+
 export function createIntegrationApp() {
   const integrationApp = new Hono<IntegrationContext>();
   const csp = {
@@ -351,14 +376,18 @@ export function createIntegrationApp() {
     c.header("X-Request-Id", c.get("requestId"));
     if (c.req.path.startsWith("/api/")) c.header("Cache-Control", "no-store");
     const origin = c.req.header("origin");
-    if (!clinicalOriginAllowed(c.req.raw, c.env))
+    const publicNavigation = isPublicDocumentNavigation(c.req.raw, c.req.path);
+    if (!publicNavigation && !clinicalOriginAllowed(c.req.raw, c.env))
       throw new HTTPException(403, {
         message: "Cross-origin requests are disabled",
       });
-    if (origin && (configuredBrowserOrigin(origin, c.env) || ALLOWED_ORIGINS.has(origin))) {
+    if (!publicNavigation && origin && (configuredBrowserOrigin(origin, c.env) || ALLOWED_ORIGINS.has(origin))) {
       c.header("Access-Control-Allow-Origin", origin);
       c.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-      c.header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Request-Id, X-Tenant-Id, X-Patient-Id, Idempotency-Key, X-Source-Retention-Consent");
+      c.header(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization, X-Request-Id, X-Tenant-Id, X-Patient-Id, Idempotency-Key, X-Source-Retention-Consent, X-Jeevika-Session, X-Jeevika-Device, X-Jeevika-Device-Id, X-Jeevika-Platform",
+      );
       c.header("Access-Control-Allow-Credentials", "true");
     }
     if (c.req.method === "OPTIONS") return c.body(null, 204);
@@ -413,12 +442,17 @@ export function createIntegrationApp() {
       persistentStorage: true,
       intake: true,
       clinicianQueue: true,
-      dispensing: false,
+      dispensing: Boolean(c.env?.DB) &&
+        (["development", "test"].includes(c.env.ENVIRONMENT) || c.env.DEMO_MODE === "true"),
       externalClinicalAI: false,
       liveUpstreams: false,
     }),
   );
   integrationApp.post("/api/v1/auth/login", async (c) => {
+    const browserSession = c.req.header("X-Jeevika-Session") === "cookie";
+    if (browserSession && !staffCookieOriginAllowed(c)) {
+      throw new HTTPException(403, { message: "Browser session origin is unavailable" });
+    }
     const demoAuthEnabled =
       ["development", "test"].includes(c.env.ENVIRONMENT) ||
       c.env.DEMO_MODE === "true";
@@ -434,8 +468,8 @@ export function createIntegrationApp() {
       .statement(
         `INSERT INTO login_attempts (org_id,key_hash,attempts,window_end) VALUES (:org,?,1,?)
       ON CONFLICT(org_id,key_hash) DO UPDATE SET
-      attempts=CASE WHEN window_end <= ? THEN 1 ELSE attempts+1 END,
-      window_end=CASE WHEN window_end <= ? THEN excluded.window_end ELSE window_end END
+      attempts=CASE WHEN login_attempts.window_end <= ? THEN 1 ELSE login_attempts.attempts+1 END,
+      window_end=CASE WHEN login_attempts.window_end <= ? THEN excluded.window_end ELSE login_attempts.window_end END
       RETURNING attempts`,
         key,
         new Date(now.getTime() + 60000).toISOString(),
@@ -464,27 +498,78 @@ export function createIntegrationApp() {
       throw new HTTPException(401, {
         message: "Invalid organization, email or password",
       });
+    const effectiveRole = effectiveStaffRole(c.env, input.orgId, user.id, user.role);
+    const [mfaFactor, passkeyCountRow] = await Promise.all([
+      db
+        .statement(
+          "SELECT verified FROM staff_mfa_factors WHERE org_id = :org AND user_id = ?",
+          user.id,
+        )
+        .first<{ verified: number }>(),
+      db
+        .statement(
+          `SELECT COUNT(*) AS count FROM webauthn_credentials
+           WHERE org_id = :org AND account_kind = 'staff' AND account_id = ? AND revoked_at IS NULL`,
+          user.id,
+        )
+        .first<{ count: number }>(),
+    ]);
+    if (mfaFactor?.verified === 1) {
+      const challengeId = crypto.randomUUID();
+      const challengeExpires = new Date(now.getTime() + 5 * 60_000).toISOString();
+      await db
+        .statement(
+          `INSERT INTO auth_challenges
+             (org_id, id, purpose, account_kind, account_id, challenge, expires_at, created_at)
+           VALUES (:org, ?, 'mfa_login', 'staff', ?, ?, ?, ?)`,
+          challengeId,
+          user.id,
+          challengeId,
+          challengeExpires,
+          now.toISOString(),
+        )
+        .run();
+      return c.json({
+        mfaRequired: true,
+        challengeId,
+        methods: [
+          "totp",
+          "recovery",
+          ...((passkeyCountRow?.count ?? 0) > 0 ? (["webauthn"] as const) : []),
+        ],
+        expiresAt: challengeExpires,
+      });
+    }
+    if (c.env.ENFORCE_PRIVILEGED_MFA === "true" && PRIVILEGED_STAFF_ROLES.has(effectiveRole)) {
+      throw new HTTPException(403, {
+        message: "MFA enrollment is required for privileged roles before sign-in",
+      });
+    }
     const token = `${input.orgId}.${newToken()}`;
     const expiresAt = new Date(now.getTime() + 3600000).toISOString();
+    const { deviceId, deviceLabel } = deriveDeviceMetadata(c.req.raw);
+    const nowIso = now.toISOString();
     const saved = await db.statement(
-      `INSERT INTO sessions (org_id,token_hash,user_id,expires_at)
-       SELECT u.org_id,?,u.id,? FROM users u
+      `INSERT INTO sessions (org_id,token_hash,user_id,expires_at,device_id,device_label,last_seen_at,amr_json)
+       SELECT u.org_id,?,u.id,?,?,?,?, '["pwd"]' FROM users u
        LEFT JOIN staff_clinic_roles r ON r.org_id=u.org_id AND r.clinic_id=u.clinic_id AND r.user_id=u.id
          AND ((r.role='CLINIC_ADMIN' AND u.role='CASHIER') OR (r.role='STAT_NURSE' AND u.role='NURSE'))
        WHERE u.org_id=:org AND u.id=? AND u.password_hash=? AND u.password_salt=?
          AND u.clinic_id=? AND COALESCE(r.role,u.role)=?`,
-      await tokenHash(token), expiresAt, user.id, hash, user.password_salt, user.clinic_id, user.role,
+      await tokenHash(token), expiresAt, deviceId, deviceLabel, nowIso,
+      user.id, hash, user.password_salt, user.clinic_id, user.role,
     ).run();
     if (saved.meta.changes !== 1)
       throw new HTTPException(401, { message: "Invalid organization, email or password" });
+    if (browserSession) writeStaffCookie(c, token, new Date(expiresAt));
     return c.json({
-      token,
+      ...(browserSession ? {} : { token }),
       expiresAt,
       principal: {
         orgId: input.orgId,
         userId: user.id,
         clinicId: user.clinic_id,
-        role: effectiveStaffRole(c.env, input.orgId, user.id, user.role),
+        role: effectiveRole,
       },
     });
   });
@@ -509,15 +594,49 @@ export function createIntegrationApp() {
   integrationApp.get("/api/v1/auth/me", (c) => c.json(c.get("principal")));
   integrationApp.route("/api/v1/cbc", cbcRouter);
   integrationApp.post("/api/v1/auth/logout", async (c) => {
-    const token = c.req.header("Authorization")?.slice(7) ?? "";
+    const credential = staffCredential(c);
     const p = c.get("principal");
     await integrationTenantDb({ db: c.env.DB, orgId: p.orgId })
       .statement(
         "DELETE FROM sessions WHERE org_id = :org AND token_hash = ?",
-        await tokenHash(token),
+        await tokenHash(credential?.token ?? ""),
       )
       .run();
+    if (credential?.cookie) writeStaffCookie(c, "");
     return c.json({ loggedOut: true });
+  });
+  integrationApp.post("/api/v1/auth/sessions/rotate", async (c) => {
+    const principal = c.get("principal");
+    const credential = staffCredential(c);
+    const token = `${principal.orgId}.${newToken()}`;
+    const [nextHash, currentHash] = await Promise.all([tokenHash(token), tokenHash(credential?.token ?? "")]);
+    const nowIso = new Date().toISOString();
+    const session = await integrationTenantDb({ db: c.env.DB, orgId: principal.orgId })
+      .statement(
+        `UPDATE sessions SET token_hash = ?, last_seen_at = ?, step_up_until = NULL
+         WHERE org_id = :org AND user_id = ? AND token_hash = ? AND expires_at > ?
+         RETURNING expires_at`,
+        nextHash, nowIso, principal.userId, currentHash, nowIso,
+      )
+      .first<{ expires_at: string }>();
+    if (!session) throw new HTTPException(401, { message: "Session expired or revoked" });
+    if (credential?.cookie) writeStaffCookie(c, token, new Date(session.expires_at));
+    return c.json({ ...(credential?.cookie ? {} : { token }), expiresAt: session.expires_at, principal });
+  });
+  integrationApp.post("/api/v1/auth/sessions/revoke-others", async (c) => {
+    const principal = c.get("principal");
+    const currentHash = await tokenHash(staffCredential(c)?.token ?? "");
+    const result = await integrationTenantDb({ db: c.env.DB, orgId: principal.orgId })
+      .statement(
+        `DELETE FROM sessions
+         WHERE org_id = :org AND user_id = ? AND token_hash <> ?
+           AND EXISTS (SELECT 1 FROM sessions AS active
+             WHERE active.org_id = sessions.org_id AND active.user_id = sessions.user_id
+               AND active.token_hash = ? AND active.expires_at > ?)`,
+        principal.userId, currentHash, currentHash, new Date().toISOString(),
+      )
+      .run();
+    return c.json({ revoked: result.meta.changes });
   });
   integrationApp.use("/api/v1/encounters*", async (c, next) => {
     const { role } = c.get("principal");
@@ -629,12 +748,37 @@ export function createIntegrationApp() {
   integrationApp.get("/api/v1/encounters", async (c) => {
     const p = c.get("principal");
     const db = integrationTenantDb({ db: c.env.DB, orgId: p.orgId });
-    const { results } = await db
-      .statement(
-        `${encounterSelect} AND c.revoked_at IS NULL ORDER BY CASE e.status WHEN 'emergency' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END,e.created_at DESC LIMIT 100`,
-        p.clinicId,
-      )
-      .all<EncounterRow>();
+    const topQueueIds = async (status: "emergency" | "waiting" | "reviewed", limit: number) =>
+      (
+        await db
+          .statement(
+            `SELECT e.id FROM encounters e
+             JOIN consents c ON c.org_id=e.org_id AND c.encounter_id=e.id AND c.purpose='care' AND c.revoked_at IS NULL
+             WHERE e.org_id=:org AND e.clinic_id=? AND e.status=?
+             ORDER BY e.created_at DESC LIMIT ?`,
+            p.clinicId,
+            status,
+            limit,
+          )
+          .all<{ id: string }>()
+      ).results.map((r) => r.id);
+
+    const selectedIds = await topQueueIds("emergency", 100);
+    if (selectedIds.length < 100) {
+      selectedIds.push(...(await topQueueIds("waiting", 100 - selectedIds.length)));
+    }
+    if (selectedIds.length < 100) {
+      selectedIds.push(...(await topQueueIds("reviewed", 100 - selectedIds.length)));
+    }
+    const { results } = selectedIds.length
+      ? await db
+          .statement(
+            `${encounterSelect} AND e.id IN (SELECT value FROM json_each(?)) ORDER BY CASE e.status WHEN 'emergency' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END,e.created_at DESC`,
+            p.clinicId,
+            JSON.stringify(selectedIds),
+          )
+          .all<EncounterRow>()
+      : { results: [] as EncounterRow[] };
     const kiosk = await db.statement(
       `SELECT k.encounter_id,k.token_number,k.complaint_text,k.document_text,e.created_at,e.status,e.id,e.patient_id,
         e.clinic_id,e.chief_complaint,e.answers_json,e.red_flags_json,e.next_question,e.reviewed_by,e.reviewed_at,
@@ -699,27 +843,44 @@ export function createIntegrationApp() {
     if (p.role !== "DOCTOR")
       throw new HTTPException(403, { message: "Doctor role required" });
     const input = reviewSchema.parse(await jsonBody(c.req.raw));
+    const id = z.uuid().parse(c.req.param("id"));
+    const mockDraft = input.mockSoapReceipt ? await verifyMockSoapReceipt(c, id, input.mockSoapReceipt) : null;
+    const details = mockDraft ? { ...input.details, intakeDraft: mockDraft.details } : input.details;
     const db = integrationTenantDb({ db: c.env.DB, orgId: p.orgId });
     const result = await db
       .statement(
         `INSERT INTO clinical_reviews(org_id,encounter_id,revision,actor_id,reviewed_at,note,details_json)
       SELECT e.org_id,e.id,?,?,?, ?,COALESCE(?,last.details_json,'{}')
       FROM encounters e
+      JOIN patients pat ON pat.org_id=e.org_id AND pat.id=e.patient_id
       JOIN consents c ON c.org_id=e.org_id AND c.encounter_id=e.id AND c.purpose='care' AND c.revoked_at IS NULL
       LEFT JOIN clinical_reviews last ON last.org_id=e.org_id AND last.encounter_id=e.id
         AND last.revision=(SELECT MAX(r.revision) FROM clinical_reviews r WHERE r.org_id=e.org_id AND r.encounter_id=e.id)
       WHERE e.org_id=:org AND e.clinic_id=? AND e.id=?
         AND ((e.status='waiting' AND last.revision IS NULL) OR e.status='reviewed')
         AND last.revision IS ?
+        AND (? = 0 OR (
+          e.status='waiting' AND last.revision IS NULL
+          AND (e.reviewed_by IS NULL OR e.reviewed_by=?)
+          AND e.created_at=? AND e.chief_complaint=?
+          AND pat.synthetic=1 AND pat.language=?
+          AND json(${soapPharmacySnapshotSql}) = json(?)
+        ))
       RETURNING revision,details_json`,
         (input.expectedRevision ?? 0) + 1,
         p.userId,
         new Date().toISOString(),
         input.note,
-        input.details ? JSON.stringify(input.details) : null,
+        details ? JSON.stringify(details) : null,
         p.clinicId,
-        z.string().uuid().parse(c.req.param("id")),
+        id,
         input.expectedRevision ?? null,
+        mockDraft ? 1 : 0,
+        p.userId,
+        mockDraft?.details.sourceVersion ?? "",
+        mockDraft?.complaint ?? "",
+        mockDraft?.sourceLanguage ?? "",
+        mockDraft?.pharmacySnapshotJson ?? "[]",
       )
       .first<{ revision: number; details_json: string }>();
     if (!result)
@@ -772,13 +933,12 @@ export function createIntegrationApp() {
     if (
       c.req.path.startsWith("/api/") ||
       c.req.path === "/healthz" ||
-      c.req.path === "/openapi.json"
+      c.req.path === "/openapi.json" ||
+      c.req.path === "/docs"
     ) {
       return next();
     }
-    return c.env.ASSETS
-      ? c.env.ASSETS.fetch(c.req.raw)
-      : c.json({ error: { message: "Website assets not built" } }, 404);
+    return serveBoundAsset(c.req.raw, c.env.ASSETS);
   });
   return integrationApp;
 }
@@ -788,6 +948,40 @@ export function createIntegrationApp() {
 // =========================================================================
 
 const app = new Hono<{ Bindings: Env; Variables: IntegrationContext["Variables"] }>();
+
+app.onError((error, c) => {
+  const isZod =
+    error instanceof z.ZodError ||
+    (error as { name?: string })?.name === "ZodError";
+  const isJsonSyntax = error instanceof SyntaxError;
+  const status = isZod
+    ? 422
+    : isJsonSyntax
+      ? 400
+      : error instanceof HTTPException
+        ? error.status
+        : 500;
+  if (status === 500) {
+    console.error(JSON.stringify({ event: "worker-request-failed", status, requestId: c.get("requestId") }));
+  }
+  return c.json(
+    {
+      error: {
+        code: isZod ? "VALIDATION_ERROR" : `HTTP_${status}`,
+        message:
+          status === 500
+            ? "Internal error"
+            : isZod
+              ? "Invalid request fields"
+              : isJsonSyntax
+                ? "Invalid JSON request body"
+                : error.message,
+        requestId: c.get("requestId"),
+      },
+    },
+    status,
+  );
+});
 
 app.use("/api/v1/*", secureHeaders({
   contentSecurityPolicy: { defaultSrc: ["'none'"], frameAncestors: ["'none'"], baseUri: ["'none'"] },
@@ -1858,7 +2052,7 @@ ipdRouter.post("/beds/:bedId/distress", async (c) => {
   const bedId = c.req.param("bedId");
   const body = (await c.req.json().catch(() => ({}))) as Record<string, any>;
   const now = new Date();
-  const id = body.id || `distress_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const id = body.id || `distress_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
   
   const event: IpdDistressEventRecord = {
     id,
@@ -1991,6 +2185,9 @@ v1.route("/patient", patientProfileRouter);
 v1.route("/maritime", maritimeRouter);
 v1.route("/prune", pruneRouter);
 v1.route("/covex", covexRouter);
+v1.route("/auth", staffMfaRouter);
+v1.route("/auth/webauthn", webAuthnRouter);
+v1.route("/auth/sessions", staffSessionRouter);
 v1.route("/ayush", ayushRouter);
 
 // Deterministic algorithm evaluation endpoint
@@ -2040,11 +2237,7 @@ const demoApp = createApp({
 });
 app.route("/", demoApp);
 
-app.get("*", async (c) =>
-  c.env.ASSETS
-    ? c.env.ASSETS.fetch(c.req.raw)
-    : c.json({ error: { message: "Website assets not built" } }, 404),
-);
+app.get("*", (c) => serveBoundAsset(c.req.raw, c.env.ASSETS));
 
 export { app };
 export default Object.assign(app, {

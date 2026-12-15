@@ -1,6 +1,7 @@
 import { websiteBillingCopy } from "./website-billing";
 import { websiteClinicalCopy } from "./website-clinical";
 import { websiteClinicianCopy } from "./website-clinician";
+import { websiteCompleteCopy } from "./website-complete";
 import { websiteDashboardCopy } from "./website-dashboard";
 import { websiteFinanceCopy } from "./website-finance";
 import { websiteMarketingCopy } from "./website-marketing";
@@ -15,6 +16,7 @@ import { websitePublicCopy } from "./website-public";
 import { websiteRoutedCopy } from "./website-routed";
 import { websiteRoutesExtraCopy } from "./website-routes-extra";
 import { websiteSettingsCopy } from "./website-settings";
+import { websiteTeluguCopy } from "./website-telugu";
 
 /**
  * Shared, reviewed UI copy for the website surfaces.
@@ -28,7 +30,8 @@ export {
   websiteLocales,
 };
 
-type Copy = Record<WebsiteLocale, string>;
+export type WebsiteCoreLocale = Exclude<WebsiteLocale, "te-IN">;
+type Copy = Record<WebsiteCoreLocale, string>;
 
 const copy: Record<string, Copy> = {
   "Skip to content": {
@@ -2364,6 +2367,7 @@ const allCatalogsWithAdditional = [
   websiteClinicianCopy,
   websiteMarketingCopy,
   websiteRoutesExtraCopy,
+  websiteCompleteCopy,
 ];
 for (const catalog of allCatalogsWithAdditional) {
   for (const english of Object.keys(catalog)) englishCopy.add(english);
@@ -2408,12 +2412,34 @@ for (const [english, translations] of Object.entries(websiteRoutesExtraCopy)) {
   for (const translated of Object.values(translations))
     reverseCopy.set(translated, english);
 }
+for (const [english, translations] of Object.entries(websiteCompleteCopy)) {
+  for (const translated of Object.values(translations))
+    reverseCopy.set(translated, english);
+}
 for (const [english, translations] of Object.entries(copy)) {
   for (const translated of Object.values(translations))
     reverseCopy.set(translated, english);
 }
 
+for (const [english, translated] of Object.entries(websiteTeluguCopy)) {
+  englishCopy.add(english);
+  reverseCopy.set(translated, english);
+}
+
 const supportedLocales = Object.keys(websiteLocales) as WebsiteLocale[];
+
+export function websiteCopyCoverage() {
+  const missing = [...englishCopy]
+    .filter((key) => !Object.getOwnPropertyDescriptor(websiteTeluguCopy, key))
+    .sort();
+  return {
+    "en-IN": { translated: englishCopy.size, missing: [] },
+    "hi-IN": measureCoreCoverage("hi-IN"),
+    "pa-IN": measureCoreCoverage("pa-IN"),
+    "ta-IN": measureCoreCoverage("ta-IN"),
+    "te-IN": { translated: englishCopy.size - missing.length, missing },
+  };
+}
 
 function normalize(text: string): string {
   return text.replace(/\s+/g, " ").trim();
@@ -2428,6 +2454,26 @@ export function translateWebsiteCopy(
     ? normalized
     : (reverseCopy.get(normalized) ?? normalized);
   const translated =
+    locale === "te-IN"
+      ? Object.getOwnPropertyDescriptor(websiteTeluguCopy, english)
+        ? websiteTeluguCopy[english]
+        : undefined
+      : coreWebsiteCopy(english, locale);
+  if (!translated && english === normalized) return text;
+  const leading = text.match(/^\s*/)?.[0] ?? "";
+  const trailing = text.match(/\s*$/)?.[0] ?? "";
+  return `${leading}${translated ?? english}${trailing}`;
+}
+
+function measureCoreCoverage(locale: WebsiteCoreLocale) {
+  const missing = [...englishCopy]
+    .filter((key) => !coreWebsiteCopy(key, locale))
+    .sort();
+  return { translated: englishCopy.size - missing.length, missing };
+}
+
+function coreWebsiteCopy(english: string, locale: WebsiteCoreLocale) {
+  return (
     copy[english]?.[locale] ??
     websiteDashboardCopy[english]?.[locale] ??
     websiteFinanceCopy[english]?.[locale] ??
@@ -2438,14 +2484,15 @@ export function translateWebsiteCopy(
     websiteClinicianCopy[english]?.[locale] ??
     websiteMarketingCopy[english]?.[locale] ??
     websiteRoutesExtraCopy[english]?.[locale] ??
-    websitePublicCopy[english]?.[locale];
-  if (!translated) return text;
-  const leading = text.match(/^\s*/)?.[0] ?? "";
-  const trailing = text.match(/\s*$/)?.[0] ?? "";
-  return `${leading}${translated}${trailing}`;
+    websiteCompleteCopy[english]?.[locale] ??
+    websitePublicCopy[english]?.[locale]
+  );
 }
 
+const excludedText = "script,style,textarea,input,[data-no-translate]";
+
 function translateTrackedText(node: Text, locale: WebsiteLocale) {
+  if (!node.parentElement || node.parentElement.closest(excludedText)) return;
   const value = node.nodeValue;
   if (value === null) return;
   const previous = textOrigins.get(node);
@@ -2477,6 +2524,7 @@ function translateTrackedAttribute(
 }
 
 function translateElement(element: Element, locale: WebsiteLocale) {
+  if (element.closest("[data-no-translate]")) return;
   const attrs = ["aria-label", "placeholder", "title", "alt"];
   for (const attr of attrs) {
     translateTrackedAttribute(element, attr, locale);
@@ -2508,18 +2556,11 @@ function translateElement(element: Element, locale: WebsiteLocale) {
 }
 
 export function applyWebsiteLocale(root: Node, locale: WebsiteLocale) {
-  if (root instanceof HTMLElement) root.lang = locale;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let node = walker.nextNode();
   while (node) {
     const current = node;
     node = walker.nextNode();
-    const parent = current.parentElement;
-    if (
-      !parent ||
-      parent.closest("script,style,textarea,input,[data-no-translate]")
-    )
-      continue;
     if (!current.nodeValue) continue;
     translateTrackedText(current as Text, locale);
   }

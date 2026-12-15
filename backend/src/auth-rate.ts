@@ -9,8 +9,8 @@ export async function incrementAuthLimit(
   const result = await db.statement(
     `INSERT INTO login_attempts (org_id,key_hash,attempts,window_end) VALUES (:org,?,1,?)
      ON CONFLICT(org_id,key_hash) DO UPDATE SET
-       attempts=CASE WHEN window_end<=? THEN 1 ELSE MIN(attempts+1,?) END,
-       window_end=CASE WHEN window_end<=? THEN excluded.window_end ELSE window_end END
+       attempts=CASE WHEN login_attempts.window_end<=? THEN 1 ELSE MIN(login_attempts.attempts+1,CAST(? AS INTEGER)) END,
+       window_end=CASE WHEN login_attempts.window_end<=? THEN excluded.window_end ELSE login_attempts.window_end END
      RETURNING attempts`,
     await tokenHash(`${purpose}:${identity}`), new Date(now.getTime() + windowMs).toISOString(),
     at, maximum + 1, at,

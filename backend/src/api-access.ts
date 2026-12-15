@@ -5,12 +5,16 @@ import { dataSocketPath } from "./data-socket";
 import type { IntegrationContext } from "./context";
 import { clinicalAccessEnabled } from "./modules/cbc/routes";
 import { getStaffPrincipal } from "./staff-access";
+import { patientCookieRequested, patientCredential } from "./patient-cookie";
 import { validatePatientSession } from "./patient-session";
 import { sessionOrgId } from "./security";
+import { isCrossSiteFetch } from "./staff-cookie";
+import { clinicalOriginAllowed } from "./staff-session";
 
 type Access = "public" | "fixture" | "unavailable" | "demo" | "staff" | "patient" | "record";
 
 const publicRoutes = new Set([
+  "POST /platform/organizations/activate",
   "GET /capabilities",
   "GET /auth/clinical",
   "GET /cbc/capabilities",
@@ -18,6 +22,11 @@ const publicRoutes = new Set([
   "POST /auth/password-reset/request",
   "POST /auth/password-reset/confirm",
   "POST /auth/login",
+  "POST /auth/mfa/verify",
+  "POST /auth/mfa/clinic-manager/enroll",
+  "GET /auth/webauthn/capabilities",
+  "POST /auth/webauthn/authenticate/options",
+  "POST /auth/webauthn/authenticate/verify",
   "POST /auth/patient/signup",
   "POST /auth/patient/login",
   "POST /auth/patient/logout",
@@ -59,6 +68,23 @@ const unavailable = new Set([
 ]);
 const staffRoutes = new Set([
   "POST /auth/logout",
+  "GET /auth/mfa/status",
+  "POST /auth/mfa/totp/enroll",
+  "POST /auth/mfa/totp/confirm",
+  "POST /auth/mfa/clinic-manager/grants",
+  "POST /auth/mfa/disable",
+  "POST /auth/step-up",
+  "GET /auth/webauthn/credentials",
+  "POST /auth/webauthn/register/options",
+  "POST /auth/webauthn/register/verify",
+  "POST /auth/webauthn/stepup/options",
+  "POST /auth/webauthn/stepup/verify",
+  "POST /auth/webauthn/credentials/:id/revoke",
+  "GET /auth/sessions",
+  "POST /auth/sessions/:id/revoke",
+  "POST /auth/sessions/revoke-others",
+  "POST /auth/sessions/revoke-all",
+  "POST /auth/sessions/rotate",
   "GET /auth/me",
   "GET /ayush/cases/:id",
   "PUT /ayush/cases/:id",
@@ -107,6 +133,7 @@ const staffRoutes = new Set([
   "GET /clinical/command/hq/stock",
   "GET /clinical/command/hq/transfers",
   "POST /clinical/command/hq/transfers",
+  "POST /clinical/command/hq/transfers/batch",
   "GET /clinical/command/notifications",
   "POST /clinical/command/notifications/read",
   "GET /clinical/command/roster/:clinic",
@@ -136,6 +163,10 @@ const staffRoutes = new Set([
   "POST /clinical/nurse-calls/tasks/:id/acknowledge",
   "GET /clinical/pharmacy/catalog",
   "POST /clinical/pharmacy/catalog",
+  "GET /clinical/pharmacy/catalog/substitution-evidence",
+  "POST /clinical/pharmacy/catalog/substitution-evidence",
+  "POST /clinical/pharmacy/catalog/substitution-evidence/:id/revoke",
+  "GET /clinical/pharmacy/generic-candidates",
   "POST /clinical/pharmacy/checkout",
   "GET /clinical/pharmacy/inflow",
   "GET /clinical/pharmacy/inflow/:id/quote",
@@ -183,11 +214,25 @@ const staffRoutes = new Set([
   "GET /maritime/status",
   "GET /maritime/telemetry",
   "GET /platform/audit/verify",
+  "GET /platform/organizations",
+  "POST /platform/organizations",
+  "POST /platform/organizations/activation/reissue",
   "DELETE /prune/cache",
   "GET /prune/cache",
   "POST /prune/firewall/simulate-injection",
   "POST /prune/gateway/chat",
   "POST /prune/gateway/check",
+  "POST /prune/gateway/translate-copy",
+  "POST /prune/clinical/translate-symptoms",
+  "POST /prune/clinical/translate-note",
+  "POST /prune/clinical/review-translation",
+  "POST /prune/clinical/draft-soap",
+  "POST /prune/clinical/explain-recovery",
+  "POST /prune/clinical/fallback-recovery",
+  "POST /prune/clinical/publish-recovery",
+  "POST /prune/clinical/explain-medicine",
+  "POST /prune/clinical/explain-rejection",
+  "POST /prune/clinical/suggest-search",
   "POST /prune/redaction/preview",
   "GET /prune/status",
   "GET /prune/telemetry",
@@ -195,8 +240,15 @@ const staffRoutes = new Set([
 ]);
 const patientRoutes = new Set([
   "GET /auth/patient/me",
+  "GET /auth/patient/sessions",
+  "POST /auth/patient/sessions/rotate",
+  "POST /auth/patient/sessions/revoke-others",
+  "POST /auth/patient/sessions/revoke-all",
+  "POST /auth/patient/sessions/:id/revoke",
   "POST /home/companion/check-in",
   "GET /home/companion/drift",
+  "GET /home/companion/recovery-plan",
+  "GET /home/companion/recovery-explanations",
   "GET /home/companion/her",
   "POST /home/companion/her",
   "POST /home/companion/her/consent",
@@ -314,16 +366,27 @@ export const apiAccess: MiddlewareHandler<IntegrationContext> = async (c, next) 
     return c.json({ error: "CBC clinical workspace is not enabled" }, 503);
 
   c.header("Cache-Control", "private, no-store");
+  if (c.req.method !== "GET" && c.req.method !== "HEAD" && isCrossSiteFetch(c.req.raw)) {
+    throw new HTTPException(403, { message: "Cross-origin write rejected" });
+  }
   const auth = c.req.header("Authorization") ?? "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-  if (access === "patient" || (access === "record" && sessionOrgId(token, "patient"))) {
-    const session = await validatePatientSession(c.env, token);
+  if (access === "patient" || (access === "record" && (sessionOrgId(token, "patient") || patientCookieRequested(c)))) {
+    const patientToken = patientCredential(c);
+    const session = patientToken && await validatePatientSession(c.env, patientToken);
     if (!session) throw new HTTPException(401, { message: "Patient session required" });
     c.set("patientSession", session);
   } else {
     const principal = await getStaffPrincipal(c);
     if (!principal) throw new HTTPException(401, { message: "Staff session required" });
     c.set("principal", principal);
+  }
+  if (
+    c.req.method !== "GET" &&
+    c.req.method !== "HEAD" &&
+    (isCrossSiteFetch(c.req.raw) || !clinicalOriginAllowed(c.req.raw, c.env))
+  ) {
+    throw new HTTPException(403, { message: "Cross-origin write rejected" });
   }
   return next();
 };

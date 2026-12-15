@@ -1,3 +1,4 @@
+import { clinicalLanguage } from "../../../../packages/shared/prune-clinical";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { bodyLimit } from "hono/body-limit";
@@ -30,11 +31,13 @@ import {
   issuePatientSession,
   validatePatientSession,
 } from "../../patient-session";
+import { patientCookieAllowed, patientCookieRequested, patientSessionResponse } from "../../patient-cookie";
 import { tokenHash } from "../../security";
 import { clinicalOriginAllowed } from "../../staff-session";
+import { usesClinicalFixture } from "../prune/clinical";
 import { kioskSpeech } from "./kiosk-speech";
 import { patientThread } from "./thread";
-import { recordRecoveryOutreach, recoveryTrend, urgentCheckIn } from "../continuity/recovery";
+import { activeRecoveryPlan, recordRecoveryOutreach, recoveryTrend, urgentCheckIn } from "../continuity/recovery";
 import { cancelPatientRefill, requestRefill } from "../continuity/refills";
 import { revokeWellness, shareWellness, shareWellnessSchema, wellnessShareOptions } from "../continuity/wellness-sharing";
 
@@ -118,6 +121,7 @@ patientOtpRouter.post("/verify", async (c) => {
   if (!isDemo(c.env) || !clinicalOriginAllowed(c.req.raw, c.env))
     throw new HTTPException(503, { message: "OTP provider unavailable." });
   const body = await input(c.req.raw, otpVerify);
+  if (body.purpose === "home" && patientCookieRequested(c) && !patientCookieAllowed(c)) throw new HTTPException(403);
   const now = new Date().toISOString();
   const hash = await tokenHash(`${body.id}:${body.code}`);
   const db = tenantDb({ db: c.env.DB, orgId: demoScope.orgId });
@@ -150,7 +154,7 @@ patientOtpRouter.post("/verify", async (c) => {
   if (!session)
     throw new HTTPException(503, { message: "Patient session unavailable." });
   return c.json({
-    ...session,
+    ...patientSessionResponse(c, session),
     patientId: demoScope.patientId,
     simulated: true,
   });
@@ -316,7 +320,7 @@ kioskRouter.post("/intake", async (c) => {
     await db.batch([
       db.statement(
         `INSERT INTO clinic_token_sequences(org_id,clinic_id,service_date,last_value) VALUES(:org,?,?,1)
-        ON CONFLICT(org_id,clinic_id,service_date) DO UPDATE SET last_value=last_value+1`,
+        ON CONFLICT(org_id,clinic_id,service_date) DO UPDATE SET last_value=clinic_token_sequences.last_value+1`,
         clinicId,
         serviceDate,
       ),
@@ -488,6 +492,43 @@ companionRouter.post("/check-in", async (c) => {
     () => "checked" as const, () => "unavailable" as const,
   );
   return c.json({ saved: true, urgent, recoveryHandoff }, 201);
+});
+
+companionRouter.get("/recovery-explanations", async (c) => {
+  const locale = clinicalLanguage.safeParse(c.req.query("locale"));
+  if (!locale.success) throw new HTTPException(400, { message: "Unsupported explanation language" });
+  if (!usesClinicalFixture(c)) return c.json({ locale: locale.data, explanations: [] });
+  const { orgId, patientId } = c.get("patient");
+  const { results } = await tenantDb({ db: c.env.DB, orgId }).statement(
+    `SELECT l.id AS lineId, x.explanation
+     FROM reviewed_recovery_explanations x
+     JOIN continuity_remote_encounters remote ON remote.org_id=x.org_id AND remote.encounter_id=x.encounter_id
+     JOIN recovery_plans rp ON rp.org_id=x.org_id AND rp.encounter_id=x.encounter_id AND rp.clinic_id=remote.clinic_id
+       AND rp.approved_by=remote.reviewed_by AND rp.expires_on>=?
+     JOIN signed_prescriptions rx ON rx.org_id=x.org_id AND rx.id=x.prescription_id
+       AND rx.encounter_id=x.encounter_id AND rx.clinic_id=remote.clinic_id
+     JOIN prescription_lines l ON l.org_id=rx.org_id AND l.prescription_id=rx.id AND l.sku_id=x.sku_id
+     JOIN encounter_permissions p ON p.org_id=x.org_id AND p.encounter_id=x.encounter_id
+       AND p.purpose='pharmacy' AND p.revoked_at IS NULL
+     WHERE x.org_id=:org AND remote.patient_id=? AND x.language=?
+     AND NOT EXISTS (SELECT 1 FROM care_admissions a WHERE a.org_id=x.org_id AND a.clinic_id=remote.clinic_id AND a.encounter_id=x.encounter_id)
+     AND NOT EXISTS(
+       SELECT 1 FROM kiosk_consent_withdrawals w WHERE w.org_id=x.org_id AND w.encounter_id=x.encounter_id AND w.purpose='pharmacy'
+     ) AND x.id=(
+       SELECT latest.id FROM reviewed_recovery_explanations latest WHERE latest.org_id=x.org_id
+         AND latest.encounter_id=x.encounter_id AND latest.sku_id=x.sku_id AND latest.language=x.language
+       ORDER BY latest.approved_at DESC,latest.id DESC LIMIT 1
+     )
+     ORDER BY x.approved_at DESC LIMIT 50`,
+    day(), patientId, locale.data,
+  ).all<{ lineId: string; explanation: string }>();
+  return c.json({ locale: locale.data, explanations: results });
+});
+
+companionRouter.get("/recovery-plan", async (c) => {
+  const { orgId, patientId } = c.get("patient");
+  const plan = await activeRecoveryPlan(tenantDb({ db: c.env.DB, orgId }), patientId, new Date());
+  return c.json({ plan });
 });
 
 companionRouter.get("/drift", async (c) => {

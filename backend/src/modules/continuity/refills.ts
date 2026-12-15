@@ -141,7 +141,7 @@ refillStaffRouter.post("/:id/hold", refillReviewers, async (c) => {
   try {
     await db.statement(
       `UPDATE refill_requests AS q SET status='held',held_by=?,held_at=?,
-         held_until=MIN(?,strftime('%Y-%m-%dT%H:%M:%fZ',a.request_through,'+1 day','-330 minutes'))
+         held_until=MIN(CAST(? AS TEXT),strftime('%Y-%m-%dT%H:%M:%fZ',a.request_through,'+1 day','-330 minutes'))
        FROM refill_approvals a WHERE q.org_id=:org AND q.clinic_id=? AND q.id=? AND q.status='requested'
          AND a.org_id=q.org_id AND a.clinic_id=q.clinic_id AND a.line_id=q.line_id`,
       p.userId, now.toISOString(), new Date(now.getTime() + 86_400_000).toISOString(), p.clinicId, id,

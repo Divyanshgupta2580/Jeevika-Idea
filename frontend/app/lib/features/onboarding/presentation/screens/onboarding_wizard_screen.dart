@@ -2,6 +2,7 @@ import "package:flutter/material.dart";
 import "package:flutter_riverpod/flutter_riverpod.dart";
 import "package:go_router/go_router.dart";
 import "../../../../core/constants/app_colors.dart";
+import "../../../../core/constants/app_languages.dart";
 import "../../../auth/presentation/providers/auth_provider.dart";
 import "../providers/user_profile_provider.dart";
 import "../../data/models/user_profile_model.dart";
@@ -164,12 +165,21 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
   }
 
   Future<void> _handleFinish() async {
+    final auth = ref.read(authProvider);
+    final authSession = auth.session;
+    if (!auth.isAuthenticated || authSession == null) return;
     setState(() => _isSaving = true);
-    final authSession = ref.read(authProvider).session;
-    final patientId = authSession?.patientId ?? "pat-048291";
-    final patientName = authSession?.patientName ?? "Jeevika Patient";
-    final phone = authSession?.phone ?? "+91 98765 43210";
-    final abha = authSession?.abhaNumber;
+    final patientId = authSession.patientId;
+    final patientName = authSession.patientName;
+    final phone = authSession.phone;
+    final abha = authSession.abhaNumber;
+    final dob = ref.read(userProfileProvider).profile.dob;
+
+    bool stillCurrent() {
+      if (!mounted) return false;
+      final current = ref.read(authProvider);
+      return current.isAuthenticated && current.session?.token == authSession.token;
+    }
 
     final primaryDosha = _calculatePrimaryDosha();
     final summary = _generatePrakritiSummary(primaryDosha);
@@ -186,7 +196,7 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
       patientId: patientId,
       name: patientName,
       phone: phone,
-      dob: "1994-06-15",
+      dob: dob,
       sex: _selectedSex,
       bloodGroup: _selectedBloodGroup,
       heightCm: double.tryParse(_heightController.text) ?? 168.0,
@@ -210,7 +220,8 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
       onboardingComplete: true,
     );
 
-    await ref.read(userProfileProvider.notifier).saveCompleteOnboarding(userProfile);
+    final saved = await ref.read(userProfileProvider.notifier).saveCompleteOnboarding(userProfile);
+    if (!saved || !stillCurrent()) return;
 
     // Sync baseline to Vitalis and HER modules
     try {
@@ -227,6 +238,7 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
         goals: [_primaryFocus, "metabolic", "vitality"],
       );
       await ref.read(vitalisProvider.notifier).saveProfile(vitalisProf);
+      if (!stillCurrent()) return;
 
       if (_selectedSex == "FEMALE" || _primaryFocus == "womens_health") {
         final lastPeriodStr = _lastPeriodDate.toIso8601String().split("T").first;
@@ -244,6 +256,7 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
           pcodSymptoms: _selectedPcodSymptoms.toList(),
         );
         await ref.read(herProvider.notifier).updateProfile(herProf);
+        if (!stillCurrent()) return;
 
         final initialCycle = HerCycleModel(
           id: "cyc_onboarding_${DateTime.now().millisecondsSinceEpoch}",
@@ -253,11 +266,12 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
           notes: "Logged during initial Flo onboarding",
         );
         await ref.read(herProvider.notifier).logCycle(initialCycle);
+        if (!stillCurrent()) return;
         await ref.read(herProvider.notifier).loadAll();
       }
     } catch (_) {}
 
-    if (!mounted) return;
+    if (!mounted || !stillCurrent()) return;
     setState(() => _isSaving = false);
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -1091,11 +1105,9 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
                   fillColor: Colors.white,
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
                 ),
-                items: const [
-                  DropdownMenuItem(value: "hi", child: Text("Hindi (हिंदी)")),
-                  DropdownMenuItem(value: "en", child: Text("English")),
-                  DropdownMenuItem(value: "te", child: Text("Telugu (తెలుగు)")),
-                  DropdownMenuItem(value: "ta", child: Text("Tamil (தமிழ்)")),
+                items: [
+                  for (final language in appLanguages.entries)
+                    DropdownMenuItem(value: language.key, child: Text(language.value.$2)),
                 ],
                 onChanged: (v) {
                   if (v != null) setState(() => _language = v);

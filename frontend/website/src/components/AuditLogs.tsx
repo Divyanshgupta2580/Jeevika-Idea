@@ -1,6 +1,7 @@
 import { SymbolIcon } from "@/components/ui/SymbolIcon";
 import { useEffect, useState, useMemo } from 'react'
 import { staffApi } from '@/lib/staffApi'
+import { downloadFile } from '@/lib/downloadFile'
 import { useToast } from '@/components/ui/use-toast'
 import { Skeleton } from '@/components/ui/basic'
 
@@ -13,6 +14,7 @@ export function AuditLogs({ readOnly }: { readOnly: boolean }) {
     const [lockedThrough, setLockedThrough] = useState<string | null>(null)
     const [failure, setFailure] = useState("")
     const [loading, setLoading] = useState(true)
+    const [integrity, setIntegrity] = useState("")
 
     // Filters State
     const [searchQuery, setSearchQuery] = useState('')
@@ -24,14 +26,27 @@ export function AuditLogs({ readOnly }: { readOnly: boolean }) {
         fetchLogs()
     }, [])
 
-    const fetchLogs = async () => {
+    const fetchLogs = async (announce = false) => {
         try {
             setLoading(true)
             setFailure("")
-            const data = await staffApi<{ logs: AuditRecord[]; transfers: AuditRecord[]; lockedThrough: string | null }>('/clinical/command/audit')
+            const data = await staffApi<{ logs: AuditRecord[]; transfers: AuditRecord[]; lockedThrough: string | null; verificationAvailable: boolean }>('/clinical/command/audit')
             setTransfers(data.transfers)
             setLogs([...data.logs, ...data.transfers].sort((a, b) => b.created_at.localeCompare(a.created_at)))
             setLockedThrough(data.lockedThrough)
+            if (!readOnly && data.verificationAvailable) {
+                try {
+                    const result = await staffApi<{ verified: boolean; signedRecords: number; unsignedRecords: number }>('/platform/audit/verify')
+                    const text = result.verified
+                        ? `${result.signedRecords} signed records verified. ${result.unsignedRecords} historical records are unsigned.`
+                        : result.signedRecords === 0 ? 'There are no signed records to verify.' : 'The audit chain failed integrity verification.'
+                    setIntegrity(text)
+                    if (announce) toast({ title: text, variant: result.verified ? 'default' : 'destructive' })
+                } catch {
+                    setIntegrity('Cryptographic audit verification is unavailable.')
+                    if (announce) toast({ title: 'Cryptographic audit verification is unavailable.', variant: 'destructive' })
+                }
+            }
         } catch (error) {
             setFailure(error instanceof Error ? error.message : "Audit information unavailable.")
             toast({ title: 'Error', description: 'Failed to load audit logs', variant: 'destructive' })
@@ -60,6 +75,16 @@ export function AuditLogs({ readOnly }: { readOnly: boolean }) {
             return true;
         });
     }, [logs, showInfo, showWarning, showError, searchQuery]);
+
+    function exportCsv() {
+        const field = (value: string | undefined) => {
+            const text = value ?? '';
+            const safe = /^[\s\u0000-\u001f]*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text;
+            return '"' + safe.replace(/"/g, '""') + '"';
+        };
+        const rows = filteredLogs.map(log => [log.created_at, log.id, log.action, log.status, log.performed_by, log.details].map(field).join(','));
+        downloadFile('jeevika-audit.csv', ['Timestamp,Reference,Action,Severity,Actor,Details', ...rows].join('\r\n'), 'text/csv;charset=utf-8');
+    }
 
     if (readOnly) return (
         <section className="space-y-3 rounded-lg border bg-white p-5">
@@ -136,13 +161,13 @@ export function AuditLogs({ readOnly }: { readOnly: boolean }) {
                 <div className="flex items-center gap-4">
                     <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 bg-slate-100 rounded-full border border-slate-200">
                         <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                        <span className="text-xs font-semibold text-slate-700 uppercase tracking-tight">Recorded Activity</span>
+                        <span title={integrity} className="text-xs font-semibold text-slate-700 uppercase tracking-tight">Recorded Activity</span>
                     </div>
-                    <button onClick={fetchLogs} disabled={loading} className="flex items-center gap-2 px-4 py-2 bg-white border border-slate-200 text-slate-700 text-sm font-semibold rounded-md hover:bg-slate-50 transition-all shadow-sm focus:outline-none focus:ring-2 focus:ring-slate-300">
+                    <button onClick={() => void fetchLogs(true)} disabled={loading} className="flex items-center gap-2 px-4 py-2 bg-white border border-slate-200 text-slate-700 text-sm font-semibold rounded-md hover:bg-slate-50 transition-all shadow-sm focus:outline-none focus:ring-2 focus:ring-slate-300">
                         <SymbolIcon className={`material-symbols-outlined text-lg ${loading ? 'animate-spin' : ''}`}>sync</SymbolIcon>
                         <span className="hidden sm:inline">Refresh</span>
                     </button>
-                    <button className="hidden sm:flex items-center gap-2 px-4 py-2 bg-white border border-slate-200 text-slate-700 text-sm font-semibold rounded-md hover:bg-slate-50 transition-all shadow-sm">
+                    <button onClick={exportCsv} disabled={loading || Boolean(failure)} className="hidden sm:flex items-center gap-2 px-4 py-2 bg-white border border-slate-200 text-slate-700 text-sm font-semibold rounded-md hover:bg-slate-50 transition-all shadow-sm">
                         <SymbolIcon className="material-symbols-outlined text-lg">download</SymbolIcon>
                         <span>Export to CSV</span>
                     </button>

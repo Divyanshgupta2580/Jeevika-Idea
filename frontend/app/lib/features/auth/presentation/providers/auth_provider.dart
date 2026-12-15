@@ -42,6 +42,7 @@ class AuthState {
 class AuthNotifier extends StateNotifier<AuthState> {
   final AuthRepository repository;
   Timer? _expiry;
+  int _operation = 0;
 
   late final Future<void> ready = _restore();
 
@@ -50,11 +51,12 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> _restore() async {
+    final operation = _operation;
     final restored = await repository.restoreSession();
-    if (mounted) _setSession(restored);
+    if (mounted && operation == _operation) _setSession(restored);
   }
 
-  void _setSession(AuthSession? session) {
+  void _setSession(AuthSession? session, {bool isLoading = false}) {
     DataSocket.instance.setSession(
       session?.token,
       onUnauthorized: () {
@@ -64,28 +66,39 @@ class AuthNotifier extends StateNotifier<AuthState> {
       },
     );
     _expiry?.cancel();
-    state = AuthState(session: session);
+    state = AuthState(session: session, isLoading: isLoading);
     final expiry = session?.expiresAt;
-    if (expiry != null) {
-      _expiry = Timer(
-        expiry.difference(DateTime.now()),
-        () => unawaited(logout()),
-      );
+    if (expiry != null) _scheduleExpiry(expiry);
+  }
+
+  void _scheduleExpiry(DateTime expiry) {
+    final remaining = expiry.difference(DateTime.now());
+    if (remaining <= Duration.zero) {
+      unawaited(logout());
+      return;
     }
+    // Browser timers cannot represent a full 30-day patient session.
+    const maxDelay = Duration(days: 1);
+    _expiry = Timer(
+      remaining > maxDelay ? maxDelay : remaining,
+      () => _scheduleExpiry(expiry),
+    );
   }
 
   Future<bool> login(String identifier, String password) async {
-    await ready;
-    state = state.copyWith(isLoading: true, errorMessage: null);
+    final operation = ++_operation;
+    _setSession(null, isLoading: true);
     try {
       final session = await repository.login(
         identifier: identifier,
         password: password,
       );
+      if (!mounted || operation != _operation) return false;
       _setSession(session);
       return true;
     } catch (e) {
-      state = state.copyWith(
+      if (!mounted || operation != _operation) return false;
+      state = AuthState(
         isLoading: false,
         errorMessage: e.toString().replaceFirst("Exception: ", ""),
       );
@@ -103,8 +116,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
     String? abhaNumber,
     String preferredLang = "hi",
   }) async {
-    await ready;
-    state = state.copyWith(isLoading: true, errorMessage: null);
+    final operation = ++_operation;
+    _setSession(null, isLoading: true);
     try {
       final session = await repository.signup(
         name: name,
@@ -116,10 +129,12 @@ class AuthNotifier extends StateNotifier<AuthState> {
         abhaNumber: abhaNumber,
         preferredLang: preferredLang,
       );
+      if (!mounted || operation != _operation) return false;
       _setSession(session);
       return true;
     } catch (e) {
-      state = state.copyWith(
+      if (!mounted || operation != _operation) return false;
+      state = AuthState(
         isLoading: false,
         errorMessage: e.toString().replaceFirst("Exception: ", ""),
       );
@@ -128,18 +143,36 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> markOnboardingComplete() async {
-    if (state.session != null) {
-      final updated = state.session!.copyWith(onboardingComplete: true);
+    final session = state.session;
+    if (session != null && state.isAuthenticated) {
+      final operation = _operation;
+      final updated = session.copyWith(onboardingComplete: true);
       await repository.saveSession(updated);
-      state = state.copyWith(session: updated);
+      if (mounted && operation == _operation) {
+        state = state.copyWith(session: updated);
+      }
+    }
+  }
+
+  Future<void> checkSessionAfterProfileFailure(String token) async {
+    final operation = _operation;
+    if (state.session?.token != token) return;
+    if (await repository.isSessionRejected(token) &&
+        mounted &&
+        operation == _operation) {
+      await logout();
     }
   }
 
   Future<void> logout() async {
-    await ready;
+    _operation++;
     final token = state.session?.token;
     _setSession(null);
-    if (token != null) await repository.logout(token);
+    if (token == null) {
+      await repository.clearSession();
+    } else {
+      await repository.logout(token);
+    }
   }
 
   @override

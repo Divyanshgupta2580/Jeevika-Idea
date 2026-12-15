@@ -1,17 +1,54 @@
 import type { Principal } from "../../packages/shared/integration";
 import type { Database } from "./database";
 import type { PatientSession } from "./patient-session";
+
+export type StaffSessionAuth = {
+  tokenHash: string;
+  expiresAt: string;
+  amr: string[];
+  stepUpUntil: string | null;
+  mfaVerified: boolean;
+  deviceId: string | null;
+  deviceLabel: string | null;
+};
+
 export type Env = {
   DB: Database;
   ENVIRONMENT: string;
   DEMO_MODE?: string;
+  LOCAL_WORKSPACE_DEMO?: "true";
   PATIENT_SIGNUP_ORG?: string;
   PASSWORD_RECOVERY?: { fetch(request: Request): Promise<Response> };
   PUBLIC_ORIGIN?: string;
+  STAFF_COOKIE_AUTH?: string;
+  PATIENT_COOKIE_AUTH?: string;
+  WEBAUTHN_RP_ID?: string;
+  WEBAUTHN_RP_NAME?: string;
+  ENFORCE_PRIVILEGED_MFA?: string;
+  ENFORCE_STEP_UP?: string;
+  AUTH_TOTP_ENCRYPTION_KEY?: string;
+  AUTH_TOTP_ENCRYPTION_KEY_PREVIOUS?: string;
   PLATFORM_SUPER_ADMINS?: string;
+  PLATFORM_OPERATION_KEY?: string;
+  PLATFORM_STAGING_OPERATIONS?: true;
   ORGANIZATION_OWNERS?: string;
-  PRUNE_API_KEY?: string;
-  PRUNE_BASE_URL?: string;
+  PRUNE_CLINICAL_FIXTURE?: { fetch(request: Request): Promise<Response> };
+  AI_GATEWAY_FIXTURE?: { fetch(request: Request): Promise<Response> };
+  AI_LIVE_PROVIDER_ENABLED?: string;
+  AI_KILL_SWITCH?: string;
+  AI_ACTIVE_GEMINI_SLOT?: string;
+  AI_GEMINI_PROJECT_ID?: string;
+  AI_GROQ_ORG_ID?: string;
+  AI_QUOTA_LIMITS?: string;
+  AI_COPY_DAILY_LIMIT?: string;
+  GEMINI_API_KEY?: string;
+  GEMINI_API_KEY_1?: string;
+  GEMINI_API_KEY_2?: string;
+  GEMINI_API_KEY_3?: string;
+  GEMINI_API_KEY_4?: string;
+  GEMINI_MODEL?: string;
+  GROQ_SUPERVISOR_MODEL?: string;
+  PRUNE_COPY_DAILY_LIMIT?: string;
   PRUNE_MODEL?: string;
   ASSETS?: { fetch(request: Request): Promise<Response> };
   BILLING_TEST_ORG?: string;
@@ -24,10 +61,15 @@ export type Env = {
   CBC_MAINTENANCE_ORGS?: string;
   SARVAM_API_KEY?: string;
   SARVAM_SPEECH_ENABLED?: string;
-  GEMINI_API_KEY?: string;
   GROQ_API_KEY?: string;
 };
 export type IntegrationContext = {
   Bindings: Env;
-  Variables: { principal: Principal; patientSession?: PatientSession; requestId: string; cbcSourceAvailable?: boolean };
+  Variables: {
+    principal: Principal;
+    staffSessionAuth?: StaffSessionAuth;
+    patientSession?: PatientSession;
+    requestId: string;
+    cbcSourceAvailable?: boolean;
+  };
 };

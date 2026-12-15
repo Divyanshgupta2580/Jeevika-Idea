@@ -1,4 +1,3 @@
-import jeevikaLogo from "@/assets/jeevika-logo-480.webp";
 import type { ReactNode } from "react";
 import { useRouteEntrance } from "@/lib/transitions";
 import { useScrollReveal } from "@/lib/useScrollReveal";
@@ -64,7 +63,7 @@ export function PatientPortalHeader({
             className="inline-flex min-h-11 items-center rounded-lg px-0.5"
           >
             <img
-              src={jeevikaLogo}
+              src="/assets/logo-jeevika.png"
               alt="JEEVIKA"
               width={108}
               height={36}

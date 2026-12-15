@@ -80,7 +80,7 @@ export async function patientThread(
     return `SELECT q.id,q.occurredAt,q.title,${source} AS source,q.prescriptionId,${kind} AS kind FROM (
       SELECT ${id} AS id,${time} AS occurredAt,${title} AS title,${prescription ?? "NULL"} AS prescriptionId
       ${from}
-      WHERE ${filter ?? "1"} ${cursorFilter ?? ""}
+      WHERE ${filter ?? "TRUE"} ${cursorFilter ?? ""}
       ORDER BY ${time} DESC,${id} DESC LIMIT ${pageSize + 1}
     ) q`;
   }).join(" UNION ALL ");

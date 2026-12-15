@@ -15,9 +15,9 @@ const reviewedCare = `FROM encounters e JOIN consents c
 const activeModule = (kind: "her" | "vitalis") => kind === "her"
   ? `COALESCE((SELECT granted=1 AND revoked_at IS NULL FROM her_consents h
        WHERE h.org_id=e.org_id AND h.patient_id=e.patient_id AND h.consent_type='symptom_tracking'
-       ORDER BY granted_at DESC,id DESC LIMIT 1),0)`
+       ORDER BY granted_at DESC,id DESC LIMIT 1),FALSE)`
   : `COALESCE((SELECT vitalis_health_data=1 AND revoked_at IS NULL FROM vitalis_consents v
-       WHERE v.org_id=e.org_id AND v.patient_id=e.patient_id ORDER BY granted_at DESC,id DESC LIMIT 1),0)`;
+       WHERE v.org_id=e.org_id AND v.patient_id=e.patient_id ORDER BY granted_at DESC,id DESC LIMIT 1),FALSE)`;
 
 export async function wellnessShareOptions(db: Repo, patientId: string) {
   const { results } = await db.statement(
