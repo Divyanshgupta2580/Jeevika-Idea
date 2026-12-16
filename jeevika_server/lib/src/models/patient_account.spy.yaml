@@ -1,0 +1,20 @@
+class: PatientAccount
+table: patient_account
+fields:
+  patientId: String
+  name: String
+  phone: String
+  email: String?
+  abhaNumber: String?
+  passwordHash: String
+  onboardingComplete: bool
+  createdAt: DateTime
+  updatedAt: DateTime
+indexes:
+  patient_account_patient_id_idx:
+    fields: patientId
+    unique: true
+  patient_account_phone_idx:
+    fields: phone
+  patient_account_email_idx:
+    fields: email

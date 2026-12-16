@@ -1,0 +1,4 @@
+class: JsonPayloadDto
+fields:
+  status: String
+  dataJson: String

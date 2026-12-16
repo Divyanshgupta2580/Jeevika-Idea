@@ -1,0 +1,8 @@
+class: TriageReplyDto
+fields:
+  replyText: String
+  suggestedOptions: List<String>
+  stepCompleted: bool
+  redFlagTriggered: bool
+  triggerSymptoms: List<String>
+  triageTier: String

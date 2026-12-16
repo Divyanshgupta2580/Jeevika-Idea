@@ -1,0 +1,71 @@
+class AppStrings {
+  static const String appName = "JEEVIKA";
+  static const String tagline = "Continuity-of-Care & Personal Wellness Suite";
+  static const String hospitalName = "Jeevika Clinical Health Center";
+  static const String problemStatementId = "Serverpod Healthcare Edition";
+
+  // Portals & Modules
+  static const String portalSelection = "Home Health Hub";
+  static const String triageSentinel = "Symptom Triage Sentinel";
+  static const String womenAndLongevity = "Women & Longevity Suite";
+
+  // Yoga
+  static const String yogaHeader = "Somatic Yoga & Mobility Therapy";
+  static const String doshaProfile = "Functional & Symptom Assessment";
+  static const String recommendedAsanas = "Prescribed Asana Protocols";
+
+  // Longevity
+  static const String longevityHeader = "Cellular Longevity & Biomarkers";
+  static const String appleGoogleSync = "Health Sync (Apple / Health Connect)";
+  static const String biologicalAge = "Calculated Biological Age";
+  static const String biomarkerHabits = "Daily Chrono-Habits";
+
+  // Women's Health
+  static const String womensHealthHeader = "Menstrual & Maternal Cycle Tracking";
+  static const String cyclePhase = "Current Cycle Phase";
+  static const String medScheduler = "Supplement & Wellness Timetable";
+  static const String symptomSolver = "Symptom Diagnosis & Care";
+
+  // Jeevika Vitalis
+  static const String vitalisHeader = "Jeevika Vitalis";
+  static const String vitalisSubtitle = "Live Better. Age Healthier.";
+  static const String healthspanIndex = "Healthspan Progress Index";
+  static const String biomarkerIntelligence = "Biomarker Intelligence";
+  static const String cardioFitness = "Cardiorespiratory Fitness";
+  static const String functionalCapacity = "Functional Capacity & Ageing";
+  static const String preventiveTimeline = "Preventive Care Timeline";
+  static const String indianNutrition = "Indian Nutrition Intelligence";
+  static const String sleepRecovery = "Sleep Regularity & Recovery";
+  static const String copilotAssistant = "Vitalis Healthspan Copilot";
+  static const String doctorSummary = "Doctor Longitudinal Summary";
+
+  // Care Plan & Dose Reminders
+  static const String prescriptionHeader = "My Care Plan & Dose Reminders";
+  static const String prescriptionSubtitle = "Dr. Ananya Sharma · OPD-3";
+  static const String activeRxBadge = "ACTIVE CARE PLAN";
+  static const String rxIdLabel = "Plan ID";
+  static const String validTillLabel = "Valid Until";
+  static const String doctorAdviceHeader = "Doctor's Advice & Lifestyle Protocol";
+  static const String dietRestrictionsTitle = "Dietary Exclusions (Pathya / Apathya)";
+  static const String hydrationGoalTitle = "Daily Hydration Target";
+  static const String followUpScheduleTitle = "Next Clinical Follow-up";
+  static const String clinicalNotesTitle = "Doctor's Note";
+  static const String adherenceHeader = "Dosage Adherence & Streak";
+  static const String adherenceStreakSuffix = "Day Streak";
+  static const String configureRemindersButton = "Reminder Times";
+  static const String morningSlotTitle = "Morning Routine";
+  static const String afternoonSlotTitle = "Afternoon Routine";
+  static const String nightSlotTitle = "Night Routine";
+  static const String markSlotDone = "Mark Slot Done";
+  static const String allDosesCompleted = "All scheduled doses taken for today!";
+  static const String reminderSettingsTitle = "Dose Alarm Routine";
+  static const String morningAlarmLabel = "Morning Dose Time";
+  static const String afternoonAlarmLabel = "Afternoon Dose Time";
+  static const String nightAlarmLabel = "Night Dose Time";
+  static const String soundAlertsLabel = "Audible Alarm Sound";
+  static const String vibrationAlertsLabel = "Haptic Vibration";
+  static const String saveRoutineButton = "Save Routine";
+  static const String emptyPrescriptionTitle = "No Active Care Plans Found";
+  static const String emptyPrescriptionDesc = "You do not have any pending medication schedules from your consultations.";
+  static const String retryButton = "Retry";
+}

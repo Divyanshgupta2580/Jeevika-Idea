@@ -1,0 +1,21 @@
+class: MedicationSchedule
+table: medication_schedule
+fields:
+  itemKey: String
+  patientId: String
+  prescriptionId: String
+  name: String
+  dosageForm: String
+  strength: String
+  timeSlot: String
+  scheduledTime: String
+  instructions: String
+  isTaken: bool
+  reminderEnabled: bool
+  takenAt: DateTime?
+indexes:
+  med_schedule_item_key_idx:
+    fields: itemKey
+    unique: true
+  med_schedule_patient_id_idx:
+    fields: patientId

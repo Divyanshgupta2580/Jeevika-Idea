@@ -1,0 +1,35 @@
+class: PatientProfile
+table: patient_profile
+fields:
+  patientId: String
+  name: String
+  phone: String
+  email: String?
+  dob: String
+  sex: String
+  bloodGroup: String?
+  heightCm: double?
+  weightKg: double?
+  waistCircumferenceCm: double?
+  abhaNumber: String?
+  emergencyContact: String?
+  address: String?
+  chronicConditions: List<String>
+  allergies: List<String>
+  medications: List<String>
+  primaryDosha: String
+  secondaryDosha: String
+  prakritiSummary: String
+  agniType: String
+  dietPreference: String
+  sleepHours: double
+  stressLevel: int
+  primaryFocus: String
+  themeMode: String
+  language: String
+  onboardingComplete: bool
+  updatedAt: DateTime
+indexes:
+  patient_profile_patient_id_idx:
+    fields: patientId
+    unique: true

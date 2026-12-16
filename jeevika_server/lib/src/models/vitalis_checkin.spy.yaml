@@ -1,0 +1,15 @@
+class: VitalisCheckIn
+table: vitalis_checkin
+fields:
+  patientId: String
+  weeklyActivityMinutes: double
+  weeklyStrengthSessions: int
+  averageSleepHours: double
+  activityAdherencePercent: double
+  fatigueRating: int
+  symptomsDuringExercise: bool
+  hpiScore: int
+  recordedAt: DateTime
+indexes:
+  vitalis_checkin_patient_id_idx:
+    fields: patientId

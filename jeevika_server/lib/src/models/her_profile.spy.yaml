@@ -1,0 +1,24 @@
+class: HerProfile
+table: her_profile
+fields:
+  patientId: String
+  yearOfBirth: int
+  menarcheAge: int?
+  isPregnantOrLactating: bool
+  hormonalContraception: bool
+  dietPreference: String
+  knownConditions: List<String>
+  mobilityRestrictions: List<String>
+  allergies: List<String>
+  lifestyleGoals: List<String>
+  lastPeriodStartDate: String?
+  typicalCycleDays: int
+  typicalPeriodDays: int
+  cycleRegularity: String
+  primaryGoal: String
+  pcodSymptoms: List<String>
+  updatedAt: DateTime
+indexes:
+  her_profile_patient_id_idx:
+    fields: patientId
+    unique: true

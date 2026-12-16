@@ -1,0 +1,26 @@
+class: CarePlan
+table: care_plan
+fields:
+  patientId: String
+  rxId: String
+  doctorName: String
+  specialty: String
+  hospital: String
+  opdRoom: String
+  prescriptionDate: String
+  validTillDate: String
+  dietRestrictions: List<String>
+  hydrationTarget: String
+  followUpDate: String
+  doctorNotes: String
+  streakDays: int
+  morningAlarm: String
+  afternoonAlarm: String
+  nightAlarm: String
+  soundAlerts: bool
+  vibrationAlerts: bool
+  updatedAt: DateTime
+indexes:
+  care_plan_patient_id_idx:
+    fields: patientId
+    unique: true

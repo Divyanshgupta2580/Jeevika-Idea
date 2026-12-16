@@ -1,0 +1,19 @@
+class: HerCycle
+table: her_cycle
+fields:
+  cycleKey: String
+  patientId: String
+  startDate: String
+  endDate: String?
+  cycleLengthDays: int?
+  periodLengthDays: int?
+  flowIntensity: String
+  crampsSeverity: int
+  notes: String?
+  createdAt: DateTime
+indexes:
+  her_cycle_key_idx:
+    fields: cycleKey
+    unique: true
+  her_cycle_patient_id_idx:
+    fields: patientId

@@ -1,0 +1,24 @@
+class: VitalisProfile
+table: vitalis_profile
+fields:
+  patientId: String
+  yearOfBirth: int
+  sex: String
+  heightCm: double?
+  weightKg: double?
+  waistCircumferenceCm: double?
+  diagnosedConditions: List<String>
+  medications: List<String>
+  allergies: List<String>
+  dietPreference: String
+  activityLimitations: List<String>
+  goals: List<String>
+  smokingStatus: String
+  alcoholIntake: String
+  clinicianRestrictedExertion: bool
+  onboardingVersion: String
+  updatedAt: DateTime
+indexes:
+  vitalis_profile_patient_id_idx:
+    fields: patientId
+    unique: true

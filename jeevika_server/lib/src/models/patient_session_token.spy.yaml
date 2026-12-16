@@ -1,0 +1,13 @@
+class: PatientSessionToken
+table: patient_session_token
+fields:
+  tokenHash: String
+  patientId: String
+  expiresAt: DateTime
+  createdAt: DateTime
+indexes:
+  patient_session_token_hash_idx:
+    fields: tokenHash
+    unique: true
+  patient_session_patient_id_idx:
+    fields: patientId

@@ -1,0 +1,20 @@
+class: TriageEncounter
+table: triage_encounter
+fields:
+  encounterKey: String
+  patientId: String
+  patientName: String
+  chiefComplaint: String
+  systemType: String
+  triageTier: String
+  redFlagTriggered: bool
+  triggerSymptoms: List<String>
+  tokenNumber: String
+  status: String
+  createdAt: DateTime
+indexes:
+  triage_encounter_key_idx:
+    fields: encounterKey
+    unique: true
+  triage_encounter_patient_id_idx:
+    fields: patientId

@@ -1,0 +1,17 @@
+class: HerDoctorSummary
+table: her_doctor_summary
+fields:
+  summaryKey: String
+  patientId: String
+  generatedAt: String
+  status: String
+  periodSummary: String
+  cycleRegularity: String
+  redFlags: List<String>
+  clinicalNotes: String
+indexes:
+  her_summary_key_idx:
+    fields: summaryKey
+    unique: true
+  her_summary_patient_id_idx:
+    fields: patientId

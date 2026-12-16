@@ -1,0 +1,18 @@
+class: HerSymptom
+table: her_symptom
+fields:
+  symptomKey: String
+  patientId: String
+  date: String
+  symptomType: String
+  severity: int
+  notes: String?
+  flagged: bool
+  flagReason: String?
+  createdAt: DateTime
+indexes:
+  her_symptom_key_idx:
+    fields: symptomKey
+    unique: true
+  her_symptom_patient_id_idx:
+    fields: patientId

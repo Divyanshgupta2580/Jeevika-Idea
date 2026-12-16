@@ -1,0 +1,10 @@
+class: PatientSessionDto
+fields:
+  token: String
+  patientId: String
+  patientName: String
+  phone: String
+  email: String?
+  abhaNumber: String?
+  onboardingComplete: bool
+  expiresAt: DateTime

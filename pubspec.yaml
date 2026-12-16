@@ -1,0 +1,15 @@
+name: _
+publish_to: none
+
+environment:
+  sdk: '^3.12.2'
+
+workspace:
+  - jeevika_client
+  - jeevika_server
+  - jeevika_flutter
+
+dependency_overrides:
+  relic_core: 2.0.0
+  relic_io: 2.0.0
+

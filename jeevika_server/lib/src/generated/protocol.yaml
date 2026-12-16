@@ -1,0 +1,63 @@
+emailIdp:
+  - startOtpLogin:
+  - verifyOtpLoginCode:
+  - finishOtpLogin:
+  - finishOtpRegistration:
+  - login:
+  - startRegistration:
+  - verifyRegistrationCode:
+  - finishRegistration:
+  - startPasswordReset:
+  - verifyPasswordResetCode:
+  - finishPasswordReset:
+  - hasAccount:
+jwtRefresh:
+  - refreshAccessToken:
+carePlan:
+  - getCarePlan:
+  - toggleMedicationTaken:
+  - toggleMedicationReminder:
+  - updateRoutineAlarms:
+her:
+  - getProfile:
+  - updateProfile:
+  - getCycles:
+  - logCycle:
+  - getTodayPhase:
+  - getMonthPhases:
+  - getPcodAssessment:
+  - getSymptoms:
+  - logSymptom:
+  - evaluateScreening:
+  - getWellness:
+  - generateDoctorSummary:
+  - revokeDoctorSummary:
+  - seedDemoScenario:
+patientAuth:
+  - demoLogin:
+  - login:
+  - signup:
+  - verifySession:
+  - logout:
+patientProfile:
+  - getProfile:
+  - updateProfile:
+  - updatePreferences:
+triage:
+  - evaluateChat:
+  - submitEncounter:
+  - getEncounters:
+vitalis:
+  - getProfile:
+  - updateProfile:
+  - recordCheckIn:
+  - getHealthspanIndex:
+  - getBiomarkerTrend:
+  - getCardioFitness:
+  - getDailyReadiness:
+  - getExercisePlan:
+  - getNutritionPlan:
+  - getPreventiveCare:
+  - getRecommendations:
+  - getDoctorSummary:
+  - askCopilot:

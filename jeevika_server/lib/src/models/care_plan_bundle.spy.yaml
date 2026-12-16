@@ -1,0 +1,4 @@
+class: CarePlanBundle
+fields:
+  carePlan: CarePlan
+  medications: List<MedicationSchedule>
